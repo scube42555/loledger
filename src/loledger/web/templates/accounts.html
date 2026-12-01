@@ -143,25 +143,37 @@
     <span class="muted small">not your accounts: never fetched or counted in your total; what you sent them left your holdings as gifts</span>
     <span class="right" title="FMV at the time of each gift">{{ gifts|sum(attribute='fmv')|money(cents=False) }} given</span></div>
   <table class="t fixed"><colgroup><col style="width:30%"><col style="width:22%"><col style="width:16%"><col style="width:11%"><col style="width:11%"><col style="width:10%"></colgroup>
-    <thead><tr><th>Label</th><th>Address</th><th class="r">Gifts</th><th class="r">Your basis</th><th class="r">FMV at gift</th><th></th></tr></thead>
+    <thead><tr><th>Recipient</th><th>Addresses</th><th class="r">Gifts</th><th class="r">Your basis</th><th class="r">FMV at gift</th><th></th></tr></thead>
+    {% for p in gifts %}{% set id = 'gift' ~ loop.index %}
     <tbody>
-    {% for g in gifts %}{% set id = 'gift' ~ loop.index %}
-      <tr class="{{ 'asset' if g.gifts }}" {% if g.gifts %}onclick="toggleDetail('{{ id }}')" title="Show the gifts sent here"{% endif %}>
-        <td>{% if g.gifts %}{{ caret(id) }}{% else %}<span class="caret"></span>{% endif %}{{ g.label or '—' }}
-          {% if g.chain %}<span class="chip">{{ g.chain }}</span>{% endif %}</td>
-        <td>{% if g.address %}<code class="addr" title="{{ g.address|addr }}">{{ (g.address|addr)[:10] }}…{{ g.address[-6:] }}</code>
-          <button class="copy" type="button" data-addr="{{ g.address|addr }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button>{% endif %}</td>
-        {% if g.gifts %}<td class="r">{{ g.gifts|length }} <span class="muted small">· {{ g.years|join(', ') }}</span></td>
-          <td class="r">{{ g.basis|money(cents=False) }}</td><td class="r">{{ g.fmv|money(cents=False) }}</td>
+      <tr class="asset" onclick="toggleDetail('{{ id }}')" title="Show {{ p.name }}'s chains">
+        <td>{{ caret(id) }}{{ p.name }}</td>
+        <td>{% for c in p.chains %}<span class="chip">{{ c.chain }}</span>{% endfor %}</td>
+        {% if p.n %}<td class="r">{{ p.n }} <span class="muted small">· {{ p.years|join(', ') }}</span></td>
+          <td class="r">{{ p.basis|money(cents=False) }}</td><td class="r">{{ p.fmv|money(cents=False) }}</td>
         {% else %}<td class="r muted">none yet</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
         <td></td></tr>
-      {% if g.gifts %}
-      <tr class="holders" id="d-{{ id }}" hidden><td colspan="6">
+    </tbody>
+    <tbody id="d-{{ id }}" hidden class="gift-chains">
+    {% for c in p.chains %}{% set cid = id ~ '-' ~ loop.index %}
+      <tr class="{{ 'asset' if c.n }}" {% if c.n %}onclick="toggleDetail('{{ cid }}')" title="Show the gifts sent to {{ p.name }} on {{ c.chain }}"{% endif %}>
+        <td class="sub">{% if c.n %}{{ caret(cid) }}{% else %}<span class="caret"></span>{% endif %}{{ c.chain }}</td>
+        <td>{% for g in c.addresses %}{% if g.address %}<div><code class="addr" title="{{ g.address|addr }}">{{ (g.address|addr)[:10] }}…{{ g.address[-6:] }}</code>
+          <button class="copy" type="button" data-addr="{{ g.address|addr }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></div>{% endif %}{% endfor %}</td>
+        {% if c.n %}<td class="r">{{ c.n }} <span class="muted small">· {{ c.years|join(', ') }}</span></td>
+          <td class="r">{{ c.basis|money(cents=False) }}</td><td class="r">{{ c.fmv|money(cents=False) }}</td>
+        {% else %}<td class="r muted">none yet</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
+        <td></td></tr>
+      {% if c.n %}
+      <tr class="holders" id="d-{{ cid }}" hidden><td colspan="6">
+      {% for g in c.addresses if g.gifts %}{% set aid = cid ~ '-' ~ loop.index %}
+        {% if c.addresses|length > 1 %}<div class="gift-addr"><code class="addr">{{ g.address|addr }}</code>
+          <span class="muted small">{{ g.gifts|length }} gift{{ 's' if g.gifts|length != 1 }} · basis {{ g.basis|money(cents=False) }} · FMV {{ g.fmv|money(cents=False) }}</span></div>{% endif %}
         <table class="t compact inner fixed"><colgroup><col style="width:14%"><col style="width:28%"><col style="width:9%"><col style="width:11%">
             <col style="width:10%"><col style="width:10%"><col style="width:18%"></colgroup>
           <thead><tr><th>Gifted</th><th>From</th><th>Asset</th><th class="r">Quantity</th><th class="r">FMV at gift</th>
             <th class="r">Your basis</th><th class="r">Acquired</th></tr></thead>
-          {% for x in g.gifts %}{% set lid = id ~ '-' ~ loop.index %}
+          {% for x in g.gifts %}{% set lid = aid ~ '-' ~ loop.index %}
           <tbody>
             <tr {% if x.lots|length > 1 %}class="asset" onclick="toggleDetail('{{ lid }}')" title="Show its {{ x.lots|length }} lots"{% endif %}>
               <td>{% if x.lots|length > 1 %}{{ caret(lid) }}{% else %}<span class="caret"></span>{% endif %}<a href="{{ url_for('transactions', q=x.tx) }}" onclick="event.stopPropagation()" title="{{ x.tx }}">{{ x.ts.strftime('%b %d, %Y') }}</a></td>
@@ -171,7 +183,7 @@
               <td class="r">{{ x.first.strftime('%b %d, %Y') }}{% if x.lots|length > 1 %} <span class="muted small">– {{ x.last.strftime('%b %d, %Y') }} · {{ x.lots|length }} lots</span>{% endif %}</td></tr>
           </tbody>
           {% if x.lots|length > 1 %}
-          <tbody id="d-{{ lid }}" hidden class="lots">
+          <tbody id="d-{{ lid }}" hidden>
             {% for l in x.lots %}
             <tr class="muted small"><td></td><td></td><td>lot</td><td class="r">{{ l.qty|qty }}</td><td class="r">{{ l.fmv|money }}</td>
               <td class="r">{{ l.basis|money }}</td><td class="r">{{ l.acq.strftime('%b %d, %Y') }}</td></tr>
@@ -180,12 +192,14 @@
           {% endif %}
           {% endfor %}
         </table>
+      {% endfor %}
         <p class="muted small">Lots are picked HIFO, like any other outflow. The recipient carries over your basis and acquisition date;
           if the FMV at the gift was below your basis, their basis for a loss is that FMV.</p>
       </td></tr>
       {% endif %}
     {% endfor %}
     </tbody>
+    {% endfor %}
   </table>
 </section>
 {% endif %}

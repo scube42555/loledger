@@ -163,3 +163,7 @@ h3.sub { margin-top: 18px; }
 .ms-opts label:hover { background: var(--chip); }
 .ms-opts label[hidden] { display: none; }
 .ms-foot { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.gift-addr { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; flex-wrap: wrap; }
+.gift-addr:first-child { margin-top: 0; }
+.gift-addr .chip { margin-left: 0; }
+.gift-chains td.sub { padding-left: 28px; }

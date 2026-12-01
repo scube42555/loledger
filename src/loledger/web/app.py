@@ -7,6 +7,7 @@ and manual.yaml; the only outbound calls are DefiLlama price lookups and, once p
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import urlencode
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
 
 from .. import form1099da, taxestimate
-from ..config import display_address, norm_address
+from ..config import GIFT_LABEL, display_address, norm_address
 from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
 from . import transactions as txn
@@ -176,8 +177,37 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         for cp, ds in by_cp.items():  # gift_sent legs to an address not listed as a Gift (e.g. an overrides.yaml rule)
             if cp not in listed:
                 out.append(entry("(not in addresses.csv)" if cp else "(recipient unknown)", "", cp, ds))
-        out.sort(key=lambda g: (-g["fmv"], g["label"].lower()))
-        return out
+        # one entity per person: the label without the word "Gift" ("Aydin Gift" on Solana, Ethereum and Bitcoin)
+        people: dict[str, dict[str, Any]] = {}
+        for g in out:
+            name = re.sub(r"\s+", " ", re.sub(r"^[\s\-–—:·,(]+|[\s\-–—:·,)]+$", "",
+                                              GIFT_LABEL.sub(" ", g["label"]).replace("()", ""))).strip() or g["label"]
+            key = name.lower() if g["chain"] else f"\0{g['address']}"  # unlisted addresses stay on their own
+            p = people.setdefault(key, {"name": name, "addresses": [], "fmv": Decimal(0), "basis": Decimal(0),
+                                        "n": 0, "years": set()})
+            p["addresses"].append(g)
+            p["fmv"] += g["fmv"]
+            p["basis"] += g["basis"]
+            p["n"] += len(g["gifts"])
+            p["years"] |= set(g["years"])
+        res = list(people.values())
+        for p in res:
+            chains: dict[str, dict[str, Any]] = {}  # the person's addresses, sub-grouped by chain
+            for g in p["addresses"]:
+                c = chains.setdefault(g["chain"] or "—", {"chain": g["chain"] or "—", "addresses": [], "fmv": Decimal(0),
+                                                           "basis": Decimal(0), "n": 0, "years": set()})
+                c["addresses"].append(g)
+                c["fmv"] += g["fmv"]
+                c["basis"] += g["basis"]
+                c["n"] += len(g["gifts"])
+                c["years"] |= set(g["years"])
+            for c in chains.values():
+                c["addresses"].sort(key=lambda g: (-g["fmv"], g["address"]))
+                c["years"] = sorted(c["years"], reverse=True)
+            p["chains"] = sorted(chains.values(), key=lambda c: (-c["fmv"], c["chain"]))
+            p["years"] = sorted(p["years"], reverse=True)
+        res.sort(key=lambda p: (-p["fmv"], p["name"].lower()))
+        return res
 
     @app.post("/accounts/add")
     def account_add() -> Any:
