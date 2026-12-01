@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
 
 from .. import form1099da, taxestimate
-from ..config import display_address
+from ..config import display_address, norm_address
 from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
 from . import transactions as txn
@@ -97,7 +97,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         wallets = acc.read_wallets(root, data.settings)
         groups: dict[str, list[dict[str, Any]]] = {}
         seen: set[str] = set()
-        for w in sorted(wallets, key=lambda w: (w.gift, w.label.lower(), w.address)):
+        for w in sorted((w for w in wallets if not w.gift), key=lambda w: (w.label.lower(), w.address)):
             keys = [k for k in data.wallet_accounts(w.chain, w.address, w.label) if k in values]
             dup = bool(keys) and all(k in seen for k in keys)  # e.g. two addr1 rows of one Cardano wallet
             seen.update(keys)
@@ -138,11 +138,46 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             n = f"{w.label} ({w.chain})" if w.label else f"{w.chain} {display_address(w.address)}"
             names[w.address] = f"{names[w.address]} · {n}" if w.address in names else n
         unpaired = [(names.get(k, k), v) for k, v in data.unpaired().items()]
+        gifts = gift_recipients(wallets)
         return render_template("accounts.html", groups=[(c, groups[c], chain_mv[c]) for c in order], exchanges=ex,
-                               unpaired=unpaired, can_sync=any(g.sync for _, gaps in unpaired for g in gaps),
+                               unpaired=unpaired, gifts=gifts, can_sync=any(g.sync for _, gaps in unpaired for g in gaps),
                                chains=acc.chain_choices(data.settings), job=syncer.job, error=error,
                                form=form or {}, n_wallets=len(wallets), total=sum(chain_mv.values(), Decimal(0))
                                + sum((e["v"]["mv"] for e in ex if e["v"]), Decimal(0)))
+
+    def gift_recipients(wallets: list[acc.Wallet]) -> list[dict[str, Any]]:
+        """The Gift rows of addresses.csv (plus any other address a gift_sent leg went to), each with the lots given
+        to it: FMV at the gift, and the basis and acquisition date the recipient carries over."""
+        by_cp = data.gifts_by_recipient()
+        out: list[dict[str, Any]] = []
+        listed: set[str] = set()
+
+        def entry(label: str, chain: str, address: str, ds: list[Any]) -> dict[str, Any]:
+            lots = [{"ts": datetime.fromtimestamp(d.ts, UTC), "from": data.label(d.acct),
+                     "symbol": data.symbol.get(d.fam, d.fam.upper()), "qty": d.lot.qty, "fmv": d.proceeds,
+                     "basis": d.lot.cost, "acq": datetime.fromtimestamp(d.lot.acq, UTC), "tx": d.tx} for d in ds]
+            sends: dict[tuple[str, str], list[dict[str, Any]]] = {}  # one gift = one asset sent in one tx
+            for x in lots:
+                sends.setdefault((x["tx"], x["symbol"]), []).append(x)
+            gifts = [{**ls[0], "lots": sorted(ls, key=lambda x: x["acq"]),
+                      "qty": sum((x["qty"] for x in ls), Decimal(0)), "fmv": sum((x["fmv"] for x in ls), Decimal(0)),
+                      "basis": sum((x["basis"] for x in ls), Decimal(0)),
+                      "first": min(x["acq"] for x in ls), "last": max(x["acq"] for x in ls)} for ls in sends.values()]
+            gifts.sort(key=lambda x: (x["ts"], x["symbol"]))
+            return {"label": label, "chain": chain, "address": address, "gifts": gifts,
+                    "fmv": sum((x["fmv"] for x in lots), Decimal(0)), "basis": sum((x["basis"] for x in lots), Decimal(0)),
+                    "years": sorted({x["ts"].year for x in lots}, reverse=True)}
+
+        for w in wallets:
+            if w.gift:
+                key = norm_address(w.address)
+                out.append(entry(w.label, w.chain, w.address, [] if key in listed else by_cp.get(key, [])))
+                listed.add(key)
+        for cp, ds in by_cp.items():  # gift_sent legs to an address not listed as a Gift (e.g. an overrides.yaml rule)
+            if cp not in listed:
+                out.append(entry("(not in addresses.csv)" if cp else "(recipient unknown)", "", cp, ds))
+        out.sort(key=lambda g: (-g["fmv"], g["label"].lower()))
+        return out
 
     @app.post("/accounts/add")
     def account_add() -> Any:

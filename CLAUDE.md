@@ -149,6 +149,9 @@ After classification:
     An exchange withdrawal's destination chain comes from its `withdrawal_network` (`accounts.network_chain`), else
     the one listed chain where the token is native; a network the address isn't listed on is shown but not synced
     (`Gap.sync`). The sync log keeps every line (`SyncJob.status(since)` hands out new ones; `data/last_sync.log`).
+    Gift recipients (addresses.csv "Gift" labels) have their own section, not the chain groups: each gift sent there
+    (`AppData.gifts_by_recipient`, `Result.gifts` matched to the gift_sent leg's counterparty), FMV at the gift and
+    the HIFO lots it used (basis + acquired date the recipient carries over).
   - **Transactions:** `/transactions`, backed by `web/transactions.py`. classified.csv + manual.yaml rows are
     grouped into one transaction per (chain, tx, account), given a plain-language type (`kind_of`), and filtered
     server-side from GET params (account, chain, asset, type: each repeatable = any of them, via the checkbox

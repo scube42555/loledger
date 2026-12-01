@@ -127,18 +127,68 @@
     <thead><tr><th>Label</th><th>Address</th><th class="r">Assets</th><th class="r">Cost basis</th><th class="r">Value</th><th></th></tr></thead>
     <tbody>
     {% set zero = rows|selectattr('zero')|list %}{% set fold = zero|length > 1 %}
-    {% set gifts = rows|rejectattr('v')|selectattr('w.gift')|list %}
     {% for r in rows if r.v and not (fold and r.zero) %}{{ wallet_row(r, 'w' ~ loop.index ~ '-' ~ chain|replace(' ', '')) }}{% endfor %}
     </tbody>
     {% if fold %}{{ folded(zero, 'z-' ~ chain|replace(' ', ''), zero|length ~ ' zero-balance wallets', 'Show the ' ~ chain ~ ' wallets with a $0 balance') }}{% endif %}
     <tbody>
-    {% for r in rows if not r.v and not r.w.gift %}{{ wallet_row(r, 'wn' ~ loop.index ~ '-' ~ chain|replace(' ', '')) }}{% endfor %}
+    {% for r in rows if not r.v %}{{ wallet_row(r, 'wn' ~ loop.index ~ '-' ~ chain|replace(' ', '')) }}{% endfor %}
     </tbody>
-    {% if gifts %}{{ folded(gifts, 'g-' ~ chain|replace(' ', ''), gifts|length ~ (' gift recipient' if gifts|length == 1 else ' gift recipients'),
-                         'Addresses you sent gifts to (not yours: not fetched or counted)') }}{% endif %}
   </table>
 </section>
 {% endfor %}
+
+{% if gifts %}
+<section class="card">
+  <div class="chain-head"><span class="sym">🎁</span><h2>Gift recipients</h2>
+    <span class="muted small">not your accounts: never fetched or counted in your total; what you sent them left your holdings as gifts</span>
+    <span class="right" title="FMV at the time of each gift">{{ gifts|sum(attribute='fmv')|money(cents=False) }} given</span></div>
+  <table class="t fixed"><colgroup><col style="width:30%"><col style="width:22%"><col style="width:16%"><col style="width:11%"><col style="width:11%"><col style="width:10%"></colgroup>
+    <thead><tr><th>Label</th><th>Address</th><th class="r">Gifts</th><th class="r">Your basis</th><th class="r">FMV at gift</th><th></th></tr></thead>
+    <tbody>
+    {% for g in gifts %}{% set id = 'gift' ~ loop.index %}
+      <tr class="{{ 'asset' if g.gifts }}" {% if g.gifts %}onclick="toggleDetail('{{ id }}')" title="Show the gifts sent here"{% endif %}>
+        <td>{% if g.gifts %}{{ caret(id) }}{% else %}<span class="caret"></span>{% endif %}{{ g.label or '—' }}
+          {% if g.chain %}<span class="chip">{{ g.chain }}</span>{% endif %}</td>
+        <td>{% if g.address %}<code class="addr" title="{{ g.address|addr }}">{{ (g.address|addr)[:10] }}…{{ g.address[-6:] }}</code>
+          <button class="copy" type="button" data-addr="{{ g.address|addr }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button>{% endif %}</td>
+        {% if g.gifts %}<td class="r">{{ g.gifts|length }} <span class="muted small">· {{ g.years|join(', ') }}</span></td>
+          <td class="r">{{ g.basis|money(cents=False) }}</td><td class="r">{{ g.fmv|money(cents=False) }}</td>
+        {% else %}<td class="r muted">none yet</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
+        <td></td></tr>
+      {% if g.gifts %}
+      <tr class="holders" id="d-{{ id }}" hidden><td colspan="6">
+        <table class="t compact inner fixed"><colgroup><col style="width:14%"><col style="width:28%"><col style="width:9%"><col style="width:11%">
+            <col style="width:10%"><col style="width:10%"><col style="width:18%"></colgroup>
+          <thead><tr><th>Gifted</th><th>From</th><th>Asset</th><th class="r">Quantity</th><th class="r">FMV at gift</th>
+            <th class="r">Your basis</th><th class="r">Acquired</th></tr></thead>
+          {% for x in g.gifts %}{% set lid = id ~ '-' ~ loop.index %}
+          <tbody>
+            <tr {% if x.lots|length > 1 %}class="asset" onclick="toggleDetail('{{ lid }}')" title="Show its {{ x.lots|length }} lots"{% endif %}>
+              <td>{% if x.lots|length > 1 %}{{ caret(lid) }}{% else %}<span class="caret"></span>{% endif %}<a href="{{ url_for('transactions', q=x.tx) }}" onclick="event.stopPropagation()" title="{{ x.tx }}">{{ x.ts.strftime('%b %d, %Y') }}</a></td>
+              <td class="small">{{ x.from }}</td>
+              <td><span class="sym">{{ x.symbol[:1] }}</span>{{ x.symbol }}</td><td class="r">{{ x.qty|qty }}</td>
+              <td class="r"><b>{{ x.fmv|money }}</b></td><td class="r">{{ x.basis|money }}</td>
+              <td class="r">{{ x.first.strftime('%b %d, %Y') }}{% if x.lots|length > 1 %} <span class="muted small">– {{ x.last.strftime('%b %d, %Y') }} · {{ x.lots|length }} lots</span>{% endif %}</td></tr>
+          </tbody>
+          {% if x.lots|length > 1 %}
+          <tbody id="d-{{ lid }}" hidden class="lots">
+            {% for l in x.lots %}
+            <tr class="muted small"><td></td><td></td><td>lot</td><td class="r">{{ l.qty|qty }}</td><td class="r">{{ l.fmv|money }}</td>
+              <td class="r">{{ l.basis|money }}</td><td class="r">{{ l.acq.strftime('%b %d, %Y') }}</td></tr>
+            {% endfor %}
+          </tbody>
+          {% endif %}
+          {% endfor %}
+        </table>
+        <p class="muted small">Lots are picked HIFO, like any other outflow. The recipient carries over your basis and acquisition date;
+          if the FMV at the gift was below your basis, their basis for a loss is that FMV.</p>
+      </td></tr>
+      {% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 
 
 <dialog id="add" class="modal" {{ 'open' if error and form }}>

@@ -14,8 +14,8 @@ from pathlib import Path
 from collections.abc import Iterable
 from typing import Any
 
-from ..config import display_address, load_settings
-from ..costbasis import FIAT, Engine, Leg, Result, load as load_legs
+from ..config import display_address, load_settings, norm_address
+from ..costbasis import FIAT, Disposal, Engine, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
 from ..taxforms import EXPORTS, Profile, TaxYear, build_year, carryover_out, year_notes
@@ -148,10 +148,15 @@ class AppData:
         from ..costbasis import account
 
         last: dict[str, int] = defaultdict(int)  # engine account -> latest activity in the data
+        gift_to: dict[tuple[str, ...], str] = {}  # (tx, acct, fam) and (tx, fam) of a gift_sent leg -> recipient
         with open(path, newline="") as f:
             for r in csv.DictReader(f):
                 acct = account(r["chain"], r["wallet"])
                 last[acct] = max(last[acct], int(r["timestamp"]))
+                if r["subtype"].split(":")[0] == "gift_sent" and r["counterparty"]:
+                    cp, gf = norm_address(r["counterparty"]), family(r["token"])
+                    gift_to[(r["tx_hash"], acct, gf)] = cp
+                    gift_to.setdefault((r["tx_hash"], gf), cp)
                 if not r["usd_price"] or r["subtype"].startswith("spam"):
                     continue
                 fam = family(r["token"])
@@ -185,6 +190,20 @@ class AppData:
         self.timeline = dict(timeline)
         self.price_ids = {f: v[1] for f, v in ids.items()}
         self.symbol = symbol
+        self.gift_to = gift_to
+
+    def label(self, acct: str) -> str:
+        return account_label(acct, self._labels)
+
+    def gifts_by_recipient(self) -> dict[str, list[Disposal]]:
+        """Lots given away (Result.gifts: one per lot, proceeds = FMV at the gift), keyed by the recipient's address
+        (norm_address). A gift whose recipient isn't known (e.g. a manual.yaml entry) is keyed ""."""
+        out: dict[str, list[Disposal]] = defaultdict(list)
+        for d in self.res.gifts:
+            out[self.gift_to.get((d.tx, d.acct, d.fam)) or self.gift_to.get((d.tx, d.fam), "")].append(d)
+        for ds in out.values():
+            ds.sort(key=lambda d: (d.ts, d.fam, d.lot.acq))
+        return dict(out)
 
     def price_at(self, fam: str, ts: int) -> Decimal | None:
         tl = self.timeline.get(fam)
