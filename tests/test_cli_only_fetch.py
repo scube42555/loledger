@@ -34,7 +34,7 @@ def test_inactive_wallets_are_fetched_only_when_named(tmp_path: Path, monkeypatc
     (tmp_path / "addresses.csv").write_text("Address,Chain,Label,Status\nSoLive,Solana,Live,\n"
                                             "SoOld,Solana,Old stakes,inactive\nSoGone,Solana,Gone,Deprecated\n")
     fetched: list[list[str]] = []
-    monkeypatch.setattr(cli, "_fetch_solana", lambda chain, ws, store: fetched.append([w.address for w in ws]))
+    monkeypatch.setattr(cli, "_fetch_solana", lambda chain, ws, store, paused=None: fetched.append([w.address for w in ws]))
     monkeypatch.setattr(cli, "_fetch_exchanges", lambda settings, store: None)  # no live exchange APIs
     monkeypatch.setattr(cli, "_load_file_exchanges", lambda settings, store, only=None: [])
     monkeypatch.chdir(tmp_path)

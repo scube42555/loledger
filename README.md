@@ -56,7 +56,8 @@ Your own data stays out of git (see `.gitignore`). Start from the samples:
 
 | File | Sample | Holds |
 |---|---|---|
-| `addresses.csv` | `addresses.example.csv` | your wallets / accounts (rows labelled "Gift" are recipients, not yours) |
+| `addresses.csv` | `addresses.example.csv` | your wallets / accounts (rows labelled "Gift" are recipients, not yours; sends to them, including exchange withdrawals, are gifts) |
+| `sync.yaml` | (written by the Accounts page) | stake accounts paused from syncing |
 | `overrides.yaml` | `overrides.example.yaml` | user-confirmed facts applied after classification |
 | `manual.yaml` | `manual.example.yaml` | events on chains whose history can't be fetched |
 | `tax_profile.yaml` | `tax_profile.example.yaml` | name, filing status, 1099-DA brokers, loss carryovers (an `ssn:` is optional: the PDFs leave it fillable) |
@@ -183,8 +184,10 @@ The web app has four pages:
   accounts (a wallet in `addresses.csv`, or an exchange) that doesn't have its side of it yet, that account is
   synced right after, and so on along the chain until no new account turns up. Each account is synced at
   most once, so at worst this is a Sync All (gift recipients and closed accounts are skipped).
-  ⏸ marks a wallet inactive (e.g. Solana stake accounts that take minutes to re-fetch): Re-sync all and the
-  follow-up syncs skip it, while its own ↻ Re-sync still fetches it; ▶ makes it active again.
+  ⏸ marks a wallet inactive: Re-sync all and the follow-up syncs skip it, while its own ↻ Re-sync still fetches
+  it; ▶ makes it active again. A Solana wallet's stake accounts are found by its syncs (don't list them in
+  `addresses.csv`) and shown folded under it as Open or Closed. Closed ones are no longer re-fetched; an open
+  one can be paused with its own ⏸ (saved in `sync.yaml`), and is flagged if it is still open on-chain.
   A deposit from an address nobody recognises also syncs the exchanges you have API keys for (it may be one of
   their withdrawals). A Cardano transaction one wallet signed but another wallet's sync fetched shows as
   "Needs sync" (only its fee is known) until the signing wallet is synced, which happens automatically.

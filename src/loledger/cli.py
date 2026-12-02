@@ -26,7 +26,7 @@ from .adapters.cardano.normalize import current_epoch as cardano_current_epoch
 from .adapters.cardano.normalize import normalize as normalize_cardano
 from .adapters.cardano.normalize import reward_account, reward_account_movements
 from .adapters.evm.pipeline import load_wallet
-from .config import ConfigError, Settings, WalletSpec, load_settings, load_wallets, split_gifts
+from .config import ConfigError, Settings, WalletSpec, load_paused, load_settings, load_wallets, split_gifts
 from .http import HttpClient
 from .model import AssetKind, Movement, TxContext, scale
 from .decode.evm_orders import annotate_gelato, annotate_kyber
@@ -82,8 +82,9 @@ def cmd_fetch(args: argparse.Namespace, settings: Settings, store: Store) -> int
         if chain.kind == "utxo":
             _fetch_utxo(chain, ws, store)
             continue
-        if chain.kind == "solana":
-            _fetch_solana(chain, ws, store)
+        if chain.kind == "solana":  # stake accounts: paused (sync.yaml, or an inactive addresses.csv row) are skipped
+            paused = load_paused() | {w.address for w in wallets if w.chain.name == chain_name and w.inactive}
+            _fetch_solana(chain, ws, store, set() if getattr(args, "include_inactive", False) else paused)
             continue
         if chain.kind == "sui":
             _fetch_sui(args, chain, ws, store)
@@ -429,7 +430,10 @@ def _fetch_sui(args: argparse.Namespace, chain: Any, ws: list[WalletSpec], store
         _print_wallet_summary(w, {"txs": hist}, moves, txs)
 
 
-def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store) -> None:
+def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store, paused: set[str] | None = None) -> None:
+    """The wallets in ws, then the stake accounts they control (found in their history). A stake account is
+    skipped (its stored history and rewards stay) when paused, or when it is closed and was already fetched
+    after closing: a closed account has no new activity unless it is funded again, which reopens it."""
     from .adapters.solana.fetch import SolanaClient, resolve_symbols, stake_accounts
     from .adapters.solana.normalize import normalize as normalize_solana
     from .adapters.solana.normalize import stake_reward_movements
@@ -456,12 +460,31 @@ def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store) -> None:
             if a not in listed:
                 listed.add(a)
                 stake.append(WalletSpec(a, chain, f"{w.label} · stake {a[:6]}"))
+    live = client.account_lamports(sorted(stake_set)) if stake_set else {}
+    skipped: dict[str, list[str]] = {"paused": [], "closed": []}
     for w in stake:
+        prev = store.get_raw("txclass", "solana_stake_state", {"account": w.address}) or {}
+        why = "paused" if w.address in (paused or set()) else \
+            "closed" if live.get(w.address) is None and prev.get("closed_synced") else ""
+        if why:
+            skipped[why].append(w.address[:6])
+            continue
         try:
             hist[w.address] = client.history(w.address)
         except Exception as e:
             log.error("  %s %s: stake account fetch failed (%s: %s)", chain.name, w.address, type(e).__name__, str(e)[:160])
-    rewards = _solana_stake_rewards(client, {a: hist.get(a, []) for a in stake_set})
+    now = int(time.time())
+    for a in stake_set:  # read by the Accounts page (open / closed, paused) without going to the network
+        prev = store.get_raw("txclass", "solana_stake_state", {"account": a}) or {}
+        closed = live.get(a) is None
+        store.put_raw("txclass", "solana_stake_state", {"account": a}, {
+            "lamports": live.get(a), "checked": now,
+            "closed_synced": closed and (a in hist or bool(prev.get("closed_synced")))})
+    for why, accts in skipped.items():
+        if accts:
+            print(f"  skipped {len(accts)} {why} stake account(s) (stored history kept): {', '.join(accts)}")
+    rewards = _solana_stake_rewards(client, {a: hist[a] for a in stake_set if a in hist},
+                                    {a: live.get(a) is None for a in stake_set})
     mints = {b["mint"] for h in hist.values() for tx in h
              for b in ((tx.get("meta") or {}).get("postTokenBalances") or []) + ((tx.get("meta") or {}).get("preTokenBalances") or [])}
     symbols = resolve_symbols(store, mints)
@@ -481,7 +504,8 @@ def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store) -> None:
                   f"{sum(r[1] for r in rewards[w.address]) / 1e9:.6f} {chain.native_symbol}")
 
 
-def _solana_stake_rewards(client: Any, hist: dict[str, list[dict[str, Any]]]) -> dict[str, list[tuple[int, int, int]]]:
+def _solana_stake_rewards(client: Any, hist: dict[str, list[dict[str, Any]]],
+                          closed_now: dict[str, bool] | None = None) -> dict[str, list[tuple[int, int, int]]]:
     """Per stake account: (epoch, lamports, block time) for every epoch between its first and last activity."""
     if not hist:
         return {}
@@ -491,7 +515,7 @@ def _solana_stake_rewards(client: Any, hist: dict[str, list[dict[str, Any]]]) ->
         slots = [int(t.get("slot") or 0) for t in h]
         if not slots:
             continue
-        closed = client.balance(a) == 0
+        closed = closed_now[a] if closed_now is not None and a in closed_now else client.balance(a) == 0
         span[a] = (min(slots) // 432000, (max(slots) // 432000) if closed else now - 1)
     out: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
     if not span:

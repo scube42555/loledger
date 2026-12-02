@@ -300,3 +300,59 @@ def test_inactive_wallet_gaps_are_listed_but_not_synced(tmp_path: Path) -> None:
     [gap] = acc.unpaired(p, S, ws)[B]
     assert (gap.sync, gap.why) == (False, "inactive: Re-sync it by hand")
     assert acc.counterparts(p, S, ws, set(), [A]) == {}
+
+
+def test_stake_accounts_listed_under_their_wallet_and_paused_in_sync_yaml(tmp_path: Path) -> None:
+    from loledger.config import load_paused
+    from loledger.store import Store
+
+    (tmp_path / "addresses.csv").write_text("Address,Chain,Label,Status\nPar1,Solana,Main,\nPar2,Solana,Old,inactive\n"
+                                            "STK3,Solana,Listed stake,\n")
+    store = Store(tmp_path / S.db_path)
+    store.put_raw("txclass", "solana_stake_accounts", {"wallet": "Par1"}, ["STK1", "STK2", "STK3"])
+    store.put_raw("txclass", "solana_stake_accounts", {"wallet": "Par2"}, ["STK2"])
+    store.put_raw("txclass", "solana_stake_state", {"account": "STK1"}, {"lamports": None, "closed_synced": True})
+    store.put_raw("txclass", "solana_stake_state", {"account": "STK2"}, {"lamports": 5, "closed_synced": False})
+    store.close()
+    ws = acc.read_wallets(tmp_path, S)
+    subs = acc.sub_accounts(tmp_path, S, ws)
+    assert [(x.address, x.closed, x.parents) for x in subs["Solana|Par1"]] == [
+        ("STK1", True, ["Par1"]), ("STK2", False, ["Par1", "Par2"])]  # STK3 has its own addresses.csv row
+    assert subs["Solana|Par2"][0] is subs["Solana|Par1"][1]  # shared: one account under both wallets
+    acc.set_sub_paused(tmp_path, S, ws, "STK2", True)
+    assert load_paused(tmp_path) == {"STK2"}
+    assert "STK2  # Solana stake STK2 under Main" in (tmp_path / "sync.yaml").read_text()
+    assert acc.sub_accounts(tmp_path, S, ws)["Solana|Par1"][1].paused
+    acc.set_sub_paused(tmp_path, S, ws, "STK2", False)
+    assert load_paused(tmp_path) == set()
+    with pytest.raises(ValueError):
+        acc.set_sub_paused(tmp_path, S, ws, "NOPE", True)
+
+
+def test_new_transfers_with_a_paused_account_become_alerts_until_dismissed(tmp_path: Path) -> None:
+    ws = [acc.Wallet(A, "Ethereum", "Main", True, False, "evm"),
+          acc.Wallet(B, "Ethereum", "Cold", True, False, "evm", inactive=True),
+          acc.Wallet("bc1qold", "Bitcoin", "Old BTC", True, False, "utxo", inactive=True)]
+    p = tmp_path / "classified.csv"
+    old = _row("Ethereum", "0xold", A, "-1", cp=B)
+    p.write_text(HEAD + old)
+    before = acc.leg_keys(p)
+    p.write_text(HEAD + old
+                 + _row("Ethereum", "0xnew", A, "-2", cp=B, label="Main")             # to the paused wallet
+                 + f"Ethereum,0,2026-11-20 10:00:00,0xfee,gas,{A},Main,ETH,-0.1,{B},OTHER,,fee,,\n"  # a fee leg
+                 + _row("Ethereum", "0xspam", A, "1", cp=B, sub="spam_dust")
+                 + _row("OKX", "okx:wd:1", "okx:exchange", "-0.5", cp="okx", dest="bc1qold")  # exchange -> paused
+                 + _row("Ethereum", "0xok", A, "-3", cp=C))                           # active / unknown: nothing
+    hits = acc.paused_hits(p, S, ws, tmp_path, before)
+    assert len(hits) == 2
+    assert hits[0].startswith("2026-11-20: 2 ETH from Main to Cold (Ethereum), which is paused")
+    assert "0.5 ETH from OKX to Old BTC (Bitcoin)" in hits[1]
+    assert acc.paused_hits(p, S, ws, tmp_path, before, synced=[B]) == [hits[1]]  # synced in this job: has its side
+    assert acc.add_alerts(tmp_path, "Re-sync all accounts", hits) == 2
+    assert acc.add_alerts(tmp_path, "Re-sync Main", hits[:1]) == 0  # still pending: not repeated
+    alerts = acc.load_alerts(tmp_path)
+    assert [a["text"] for a in alerts] == hits and alerts[0]["sync"] == "Re-sync all accounts"
+    acc.dismiss_alerts(tmp_path, [alerts[0]["id"]])
+    assert [a["text"] for a in acc.load_alerts(tmp_path)] == hits[1:]
+    acc.dismiss_alerts(tmp_path)
+    assert acc.load_alerts(tmp_path) == []

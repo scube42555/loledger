@@ -91,6 +91,13 @@ class Store:
         )
         self.conn.commit()
 
+    def put_raw_many(self, source: str, endpoint: str, items: Iterable[tuple[Mapping[str, Any], Any]]) -> None:
+        """put_raw for many (params, body) pairs in one commit."""
+        now = int(time.time())
+        self.conn.executemany("INSERT OR REPLACE INTO raw_responses VALUES (?,?,?,?,?,0)",
+                              [(source, endpoint, canonical_params(p), json.dumps(b), now) for p, b in items])
+        self.conn.commit()
+
     # ---- address info ----------------------------------------------------------------------
     def get_address_info(self, chain: str) -> dict[str, tuple[bool | None, str]]:
         rows = self.conn.execute(

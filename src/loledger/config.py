@@ -173,6 +173,27 @@ def is_inactive(status: str) -> bool:
     return status.strip().lower() in INACTIVE_STATUSES
 
 
+SYNC_FILE = "sync.yaml"  # git-ignored: sub-accounts (Solana stake accounts) the user paused from syncing
+
+
+def load_paused(root: Path = Path(".")) -> set[str]:
+    """Addresses of sub-accounts not listed in addresses.csv (e.g. Solana stake accounts) that syncs skip:
+    `paused:` in sync.yaml. Listed wallets are paused with addresses.csv's Status column instead."""
+    p = root / SYNC_FILE
+    if not p.exists():
+        return set()
+    d = yaml.safe_load(p.read_text()) or {}
+    return {str(a).strip() for a in (d.get("paused") or []) if str(a).strip()}
+
+
+def save_paused(root: Path, paused: dict[str, str]) -> None:
+    """Write sync.yaml: {address: label (written as a comment)}."""
+    lines = ["# loledger: sub-accounts (e.g. Solana stake accounts found under a wallet) that syncs skip.",
+             "# Edited by the Accounts page (⏸ / ▶); their stored history is still used.", "paused:"]
+    lines += [f"  - {a}" + (f"  # {lab}" if lab else "") for a, lab in sorted(paused.items(), key=lambda x: x[1])]
+    (root / SYNC_FILE).write_text("\n".join(lines if paused else lines[:2] + ["paused: []"]) + "\n")
+
+
 def split_gifts(ws: list[WalletSpec]) -> tuple[list[WalletSpec], list[WalletSpec]]:
     """(own wallets, gift recipients). Gift recipients are never fetched or counted as the user's funds;
     sends to them are classified as gifts."""

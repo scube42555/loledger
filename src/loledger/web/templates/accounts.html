@@ -24,12 +24,15 @@
 {% macro wallet_row(r, id) %}{% set w = r.w %}
       <tr class="{{ 'asset' if r.v else '' }}{{ ' inactive' if w.inactive }}" {% if r.v %}onclick="toggleDetail('{{ id }}')" title="Show what this wallet holds"{% endif %}>
         <td>{% if r.v %}{{ caret(id) }}{% else %}<span class="caret"></span>{% endif %}{{ w.label or '—' }}
-          {% if w.gift %}<span class="chip">Gift recipient</span>{% elif not w.supported %}<span class="chip warn" title="No adapter for this chain: record its events in manual.yaml">Not synced</span>{% elif w.inactive %}<span class="chip" title="Skipped by Re-sync all and follow-up syncs; its stored history is still used. Its own ↻ Re-sync still fetches it.">Inactive</span>{% endif %}</td>
+          {% if w.gift %}<span class="chip">Gift recipient</span>{% elif not w.supported %}<span class="chip warn" title="No adapter for this chain: record its events in manual.yaml">Not synced</span>{% elif w.inactive %}<span class="chip" title="Skipped by Re-sync all and follow-up syncs; its stored history is still used. Its own ↻ Re-sync still fetches it.">Inactive</span>{% endif %}
+          {% if r.subs %}{% set warn = r.sub_open|selectattr('skipped')|list %}
+          <button class="chip subs-toggle {{ 'warn' if warn }}" type="button" onclick="event.stopPropagation(); toggleSubs('{{ id }}', this)"
+            title="Stake accounts this wallet created or controls (found by its syncs; not in addresses.csv){{ '. ' ~ warn|length ~ ' paused but still open on-chain' if warn }}"><span class="caret">▸</span>{{ r.subs|length }} stake account{{ 's' if r.subs|length != 1 }}{% if r.sub_open %} · {{ r.sub_open|length }} open{% endif %}</button>{% endif %}</td>
         <td><code class="addr" title="{{ w.address }}">{{ w.address[:10] }}…{{ w.address[-6:] }}</code>
           <button class="copy" type="button" data-addr="{{ w.address }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></td>
         {% if r.v %}
           <td class="r">{{ r.v.assets }}</td><td class="r">{{ r.v.cost|money(cents=False) }}</td>
-          <td class="r">{% if r.account %}<a href="{{ url_for('portfolio', account=r.account) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ r.v.mv|money(cents=False) }}</a>{% else %}{{ r.v.mv|money(cents=False) }}{% endif %}</td>
+          <td class="r">{% if r.account %}<a href="{{ url_for('portfolio', account=r.account) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ r.v.mv|money(cents=False) }}</a>{% else %}{{ r.v.mv|money(cents=False) }}{% endif %}{% if r.sub_mv >= 0.005 %}<div class="muted small" title="Held in its stake accounts (not included above)">+ {{ r.sub_mv|money }} staked</div>{% endif %}</td>
         {% elif r.dup %}<td class="r muted small" colspan="3">same wallet as above</td>
         {% else %}<td class="r muted">—</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
         <td class="r">{% if w.supported and not w.gift %}
@@ -45,12 +48,38 @@
           </form>{% endif %}</td>
       </tr>
       {% if r.v %}{{ detail(id, r.assets, 6) }}{% endif %}
+      {% for x in r.subs %}{% set sa = x.s %}{% set sid = id ~ '-s' ~ loop.index %}
+      <tr class="subrow{{ ' asset' if x.assets }}{{ ' inactive' if x.skipped and not sa.closed }}" data-parent="{{ id }}" hidden
+        {% if x.assets %}onclick="toggleDetail('{{ sid }}')" title="Show what this stake account holds"{% endif %}>
+        <td class="sub">{% if x.assets %}{{ caret(sid) }}{% else %}<span class="caret"></span>{% endif %}↳ Stake {{ sa.address[:6] }}
+          {% if sa.closed %}<span class="chip" title="Fully withdrawn and closed: syncs don't re-fetch it (it can't earn rewards unless it is funded again, which reopens it)">Closed</span>
+          {% elif not sa.known %}<span class="chip" title="Open or closed is recorded by the next sync of its wallet">Status after next sync</span>
+          {% elif x.skipped %}<span class="chip warn" title="Not synced ({{ 'paused' if sa.paused else 'its wallet is inactive' }}), but the account still exists on-chain and may be earning rewards">Paused · still open on-chain</span>
+          {% else %}<span class="chip" title="Still exists on-chain: synced with its wallet, rewards booked each epoch">Open</span>{% endif %}
+          {% for o in x.also %}<span class="chip" title="Also controlled by {{ o.label or o.address }}{{ '; its value is counted there' if not x.counted }}">also under {{ o.label or o.address[:8] }}</span>{% endfor %}</td>
+        <td><code class="addr" title="{{ sa.address }}">{{ sa.address[:10] }}…{{ sa.address[-6:] }}</code>
+          <button class="copy" type="button" data-addr="{{ sa.address }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></td>
+        {% if x.v %}<td class="r">{{ x.v.assets }}</td><td class="r">{{ x.v.cost|money(cents=False) }}</td>
+          <td class="r"><a href="{{ url_for('portfolio', account=sa.key) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ x.v.mv|money(cents=False) }}</a></td>
+        {% else %}<td class="r muted">0</td><td class="r muted">$0</td><td class="r muted">$0</td>{% endif %}
+        <td class="r">{% if not sa.closed %}
+          <form method="post" action="{{ url_for('account_status') }}" class="inline" onclick="event.stopPropagation()">
+            <input type="hidden" name="sub" value="1"><input type="hidden" name="address" value="{{ sa.address }}">
+            <input type="hidden" name="inactive" value="{{ '0' if sa.paused else '1' }}">
+            <button class="btn ghost small icon" {{ 'disabled' if job and job.running }}
+              title="{{ 'Resume: sync it with its wallet again' if sa.paused else 'Pause: syncs of its wallet skip it (its history is kept; saved in sync.yaml)' }}">{{ '▶' if sa.paused else '⏸' }}</button>
+          </form>{% endif %}</td>
+      </tr>
+      {% if x.assets %}{{ detail(sid, x.assets, 6) }}{% endif %}
+      {% endfor %}
 {% endmacro %}
 {% macro folded(rs, zid, text, tip) %}
     <tbody><tr class="asset" onclick="toggleDetail('{{ zid }}')" title="{{ tip }}">
       {% set np = rs|map(attribute='w')|selectattr('inactive')|list|length %}
+      {% set no = rs|map(attribute='sub_open')|sum(start=[])|list|length %}
       <td colspan="6">{{ caret(zid) }}<span class="muted">{{ text }}</span>{% if np %}
-        <span class="chip" title="Skipped by Re-sync all and follow-up syncs; expand to see them">{{ np }} inactive</span>{% endif %}</td></tr></tbody>
+        <span class="chip" title="Skipped by Re-sync all and follow-up syncs; expand to see them">{{ np }} inactive</span>{% endif %}{% if no %}
+        <span class="chip warn" title="Stake accounts under these wallets that still exist on-chain: expand to see them">{{ no }} open stake account{{ 's' if no != 1 }}</span>{% endif %}</td></tr></tbody>
     <tbody id="d-{{ zid }}" hidden>
     {% for r in rs %}{{ wallet_row(r, zid ~ '-' ~ loop.index) }}{% endfor %}
     </tbody>
@@ -65,6 +94,20 @@
   </form>
   <button class="btn primary" onclick="document.getElementById('add').showModal()">+ Add account</button>
 </div>
+{% if alerts %}
+<section class="card alerts" id="alerts">
+  <div class="chain-head"><span class="sym">!</span><h2>Sync warnings</h2>
+    <span class="muted small">kept until you dismiss them</span>
+    {% if alerts|length > 1 %}<form method="post" action="{{ url_for('alerts_dismiss') }}" class="right">
+      <input type="hidden" name="all" value="1"><button class="btn ghost small">Dismiss all</button></form>{% endif %}</div>
+  {% for a in alerts %}
+  <div class="notice row">{{ a.text }}
+    <span class="muted small" style="white-space:nowrap">· {{ a.sync }}</span>
+    <form method="post" action="{{ url_for('alerts_dismiss') }}" class="inline" style="margin-left:auto">
+      <input type="hidden" name="id" value="{{ a.id }}"><button class="x" title="Dismiss">×</button></form></div>
+  {% endfor %}
+</section>
+{% endif %}
 {% if error and not form %}<div class="notice row" id="error">{{ error }}
   <button class="x" type="button" onclick="this.parentElement.remove()" title="Dismiss">×</button></div>{% endif %}
 {% if error %}<script>history.replaceState(null, '', "{{ url_for('accounts') }}");  // a reload is a fresh GET, not a re-sent form</script>{% endif %}
@@ -248,6 +291,13 @@ function toggleDetail(id) {
   const row = document.getElementById('d-' + id), open = row.hidden;
   row.hidden = !open;
   document.getElementById('c-' + id).textContent = open ? '▾' : '▸';
+}
+function toggleSubs(id, btn) {  // a wallet's stake accounts (and, when folding, their holdings)
+  const rows = document.querySelectorAll(`tr[data-parent="${id}"]`), open = rows.length && rows[0].hidden;
+  rows.forEach(r => { r.hidden = !open; });
+  if (!open) document.querySelectorAll(`[id^="d-${id}-s"]`).forEach(r => { r.hidden = true; });
+  if (!open) document.querySelectorAll(`[id^="c-${id}-s"]`).forEach(c => { c.textContent = '▸'; });
+  btn.querySelector('.caret').textContent = open ? '▾' : '▸';
 }
 function copyAddr(btn) {  // ✓ on success (✗ if the browser refused), back to the copy icon after 2 s
   clearTimeout(btn._t);

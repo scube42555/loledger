@@ -118,11 +118,26 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                            key=lambda a: (-(a["mv"] or 0), a["symbol"]))
             groups.setdefault(w.chain, []).append({"w": w, "v": v, "dup": dup, "account": keys[0] if keys else "",
                                                    "assets": assets})
+        subs = acc.sub_accounts(root, data.settings, wallets)  # Solana stake accounts, under their wallet
+        by_addr = {w.address: w for w in wallets}
+        for rs in groups.values():
+            for r in rs:
+                r["subs"] = []
+                for sa in subs.get(r["w"].key, []) if not r["dup"] else []:
+                    others = [by_addr[p] for p in sa.parents if p != r["w"].address and p in by_addr]
+                    sv = values.get(sa.key)
+                    r["subs"].append({
+                        "s": sa, "v": sv, "counted": sa.parents[0] == r["w"].address,  # shared: counted once
+                        "also": others, "assets": sorted(held.get(sa.key, []), key=lambda a: (-(a["mv"] or 0), a["symbol"])),
+                        # still synced while the account itself or any of its wallets is active
+                        "skipped": sa.paused or not any(not by_addr[p].inactive for p in sa.parents if p in by_addr)})
+                r["sub_mv"] = sum((x["v"]["mv"] for x in r["subs"] if x["v"] and x["counted"]), Decimal(0))
+                r["sub_open"] = [x for x in r["subs"] if x["s"].known and not x["s"].closed]
         for rs in groups.values():  # largest balance first; gift / unsupported / duplicate rows ("—") last
-            rs.sort(key=lambda r: (r["v"] is None, r["w"].gift, -(r["v"]["mv"] if r["v"] else 0),
+            rs.sort(key=lambda r: (r["v"] is None, r["w"].gift, -((r["v"]["mv"] if r["v"] else 0) + r["sub_mv"]),
                                    r["w"].label.lower(), r["w"].address))
             for r in rs:  # shown as $0 (value rounds to whole dollars): folded under one "zero-balance" row
-                r["zero"] = r["v"] is not None and r["v"]["mv"] < Decimal("0.5")
+                r["zero"] = r["v"] is not None and r["v"]["mv"] + r["sub_mv"] < Decimal("0.5")
                 r["hidden"] = r["zero"] or (r["w"].inactive and r["v"] is not None)  # inactive: skipped by syncs
         def ex_source(name: str) -> str:
             from ..adapters.exchange import gemini, okx
@@ -141,7 +156,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                                            else closed[e]) if e in closed else "")}
                                            for e in exchanges()),
                                           key=lambda e: (-(e["v"]["mv"] if e["v"] else 0), e["name"]))  # largest first
-        chain_mv = {c: sum((r["v"]["mv"] for r in rs if r["v"]), Decimal(0)) for c, rs in groups.items()}
+        chain_mv = {c: sum((r["v"]["mv"] + r["sub_mv"] for r in rs if r["v"]), Decimal(0)) for c, rs in groups.items()}
         order = sorted(groups, key=lambda c: (-chain_mv[c], c))
         names: dict[str, str] = {}  # an address listed on several chains: all its rows
         for w in wallets:
@@ -152,6 +167,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         return render_template("accounts.html", groups=[(c, groups[c], chain_mv[c]) for c in order], exchanges=ex,
                                unpaired=unpaired, gifts=gifts, can_sync=any(g.sync for _, gaps in unpaired for g in gaps),
                                chains=acc.chain_choices(data.settings), job=syncer.job, error=error,
+                               alerts=acc.load_alerts(root),
                                form=form or {}, n_wallets=len(wallets), total=sum(chain_mv.values(), Decimal(0))
                                + sum((e["v"]["mv"] for e in ex if e["v"]), Decimal(0)))
 
@@ -264,16 +280,26 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     def account_status() -> Any:
         """Mark a wallet inactive (Sync all and follow-up syncs skip it; its stored history stays) or active again."""
         chain, address = request.form.get("chain", ""), request.form.get("address", "")
-        w = next((x for x in acc.read_wallets(root, data.settings) if x.chain == chain and x.address == address), None)
-        if w is None or w.gift:
-            abort(400, "unknown wallet")
+        wallets = acc.read_wallets(root, data.settings)
         if syncer.busy:
             return accounts(error="Wait for the running sync to finish before changing a wallet."), 409
         try:
+            if request.form.get("sub"):  # a stake account under a wallet: paused in sync.yaml
+                acc.set_sub_paused(root, data.settings, wallets, address, request.form.get("inactive") == "1")
+                return redirect(url_for("accounts"))
+            w = next((x for x in wallets if x.chain == chain and x.address == address), None)
+            if w is None or w.gift:
+                abort(400, "unknown wallet")
             acc.set_inactive(root, data.settings, w, request.form.get("inactive") == "1")
         except ValueError as e:
             return accounts(error=str(e)), 400
         data.reset_unpaired()
+        return redirect(url_for("accounts"))
+
+    @app.post("/accounts/alerts/dismiss")
+    def alerts_dismiss() -> Any:
+        """Dismiss one sync warning (id) or all of them."""
+        acc.dismiss_alerts(root, None if request.form.get("all") else [request.form.get("id", "")])
         return redirect(url_for("accounts"))
 
     @app.get("/accounts/sync/status")

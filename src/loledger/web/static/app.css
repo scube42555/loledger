@@ -172,3 +172,7 @@ h3.sub { margin-top: 18px; }
 .gift-addr:first-child { margin-top: 0; }
 .gift-addr .chip { margin-left: 0; }
 .gift-chains td.sub { padding-left: 28px; }
+tr.subrow td.sub { padding-left: 28px; }
+button.chip.subs-toggle { border: 0; cursor: pointer; font: inherit; font-size: 11px; }
+button.chip.subs-toggle.warn { border: 1px solid var(--warn-line); }
+button.chip.subs-toggle .caret { width: auto; margin-right: 3px; }

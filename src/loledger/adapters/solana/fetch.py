@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -27,6 +28,7 @@ class SolanaClient:
         self.url = chain.rpc_url
         self.store = store
         self.http = http or HttpClient(chain.rpc_rps or 2)
+        self._rewards_migrated = False
 
     def rpc(self, method: str, params: list[Any]) -> Any:
         body = self.http.request_json("POST", self.url, json_body={"jsonrpc": "2.0", "id": 1, "method": method,
@@ -99,15 +101,59 @@ class SolanaClient:
     def current_epoch(self) -> int:
         return int((self.rpc("getEpochInfo", []) or {}).get("epoch", 0))
 
+    REWARD = "getInflationReward/account"  # cache: one entry per (epoch, stake account)
+
     def inflation_rewards(self, accounts: list[str], epoch: int, final: bool) -> list[dict[str, Any] | None]:
-        """Rewards credited for `epoch` (paid at the start of epoch+1). Completed epochs are cached."""
-        key = {"epoch": epoch, "accounts": sorted(accounts)}
-        c = self.store.get_raw("solana-rpc", "getInflationReward", key) if final else None
-        if c is None:
-            c = self.rpc("getInflationReward", [sorted(accounts), {"epoch": epoch, "commitment": "finalized"}]) or []
+        """Rewards credited for `epoch` (paid at the start of epoch+1), in the order of `accounts`. Completed
+        epochs are cached per stake account, so asking about a different set of accounts (a one-wallet sync, a
+        closed or paused account left out) still finds what earlier syncs fetched."""
+        got: dict[str, dict[str, Any] | None] = {}
+        todo: list[str] = []
+        if final:
+            self._migrate_reward_cache()
+        for a in accounts:
+            c = self.store.get_raw("solana-rpc", self.REWARD, {"epoch": epoch, "account": a}) if final else None
+            if c is None:
+                todo.append(a)
+            else:
+                got[a] = c["reward"]  # wrapped: a null reward (none that epoch) is an answer too
+        if todo:
+            res = self.rpc("getInflationReward", [sorted(todo), {"epoch": epoch, "commitment": "finalized"}]) or []
+            fresh = dict(zip(sorted(todo), res))
+            got.update(fresh)
             if final:
-                self.store.put_raw("solana-rpc", "getInflationReward", key, c)
-        return list(c)
+                self.store.put_raw_many("solana-rpc", self.REWARD, (({"epoch": epoch, "account": a}, {"reward": r})
+                                                                    for a, r in fresh.items()))
+        return [got.get(a) for a in accounts]
+
+    def _migrate_reward_cache(self) -> None:
+        """Split the old cache (one entry per epoch and *set* of accounts) into per-account entries, once."""
+        if self._rewards_migrated:
+            return
+        self._rewards_migrated = True
+        conn = self.store.conn
+        old = conn.execute("SELECT params, body FROM raw_responses WHERE source='solana-rpc' "
+                           "AND endpoint='getInflationReward'").fetchall()
+        if not old:
+            return
+        items = [({"epoch": p["epoch"], "account": a}, {"reward": r})
+                 for params, body in old for p in [json.loads(params)]
+                 for a, r in zip(p["accounts"], json.loads(body))]  # the RPC answers in the order asked (sorted)
+        self.store.put_raw_many("solana-rpc", self.REWARD, items)
+        conn.execute("DELETE FROM raw_responses WHERE source='solana-rpc' AND endpoint='getInflationReward'")
+        conn.commit()
+        log.info("solana reward cache: %d per-account entries from %d per-set entries", len(items), len(old))
+
+    def account_lamports(self, addrs: list[str]) -> dict[str, int | None]:
+        """Live lamports per account, None once it is closed (no longer exists); one call per 100 accounts."""
+        out: dict[str, int | None] = {}
+        for i in range(0, len(addrs), 100):
+            part = addrs[i:i + 100]
+            res = self.rpc("getMultipleAccounts", [part, {"encoding": "base64", "commitment": "finalized",
+                                                          "dataSlice": {"offset": 0, "length": 0}}]) or {}
+            for a, v in zip(part, res.get("value") or []):
+                out[a] = int(v["lamports"]) if v else None
+        return out
 
     def block_time(self, slot: int) -> int:
         c = self.store.get_raw("solana-rpc", "getBlockTime", {"slot": slot})

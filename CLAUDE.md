@@ -39,8 +39,13 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
      balances against `balancehistory` and bisecting to the exact block.
    - **Cardano:** Koios `account_txs` + `tx_info` + `datum_info`. A wallet is a stake key; addr1 rows resolve
      to it. Partial-fill txs that never pay the wallet are found by walking back from the final fill.
-   - **Other chains:** Solana (stake accounts expanded per wallet), Sui, Algorand, Injective, Hedera, Chia,
-     and UTXO chains (Bitcoin, Doge, Kaspa).
+   - **Solana:** each wallet's stake accounts are found in its history (`stake_accounts`, cached per wallet as
+     `solana_stake_accounts`) and fetched as accounts of their own, with per-epoch inflation rewards. Don't list
+     them in addresses.csv. Rewards of completed epochs are cached per (epoch, stake account)
+     (`getInflationReward/account`), so any subset of accounts hits the cache. One `getMultipleAccounts` call per
+     sync records each stake account's state (`solana_stake_state`: lamports, None = closed). A closed account that
+     was already fetched after closing is skipped, as is one paused in `sync.yaml`; funding it again reopens it.
+   - **Other chains:** Sui, Algorand, Injective, Hedera, Chia, and UTXO chains (Bitcoin, Doge, Kaspa).
    - **Cosmos SDK chains** (`adapters/cosmos/`, per-chain `PROFILES` in `fetch.py`): Cosmos Hub and dYdX.
      dYdX's archive (Polkachu) allows tx search by address. Its Ethereum-bridge credits have no tx: they are rebuilt
      from the proposer's MsgAcknowledgeBridges (listed by full hash in `exports/dydx/transactions.csv`) at
@@ -89,7 +94,8 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
 5. **Prices** (`prices.py`, `enrich.py`): DefiLlama, cached per coin per hour. The fallbacks are
    `price_aliases` in the registry and the price implied by the wallet's own fills.
 6. **Overrides** (`overrides.py`): user-confirmed facts from `overrides.yaml`, plus gift rules (an
-   addresses.csv label containing "Gift" marks a recipient: never fetched, and sends to it are gifts).
+   addresses.csv label containing "Gift" marks a recipient: never fetched, and sends to it are gifts, including an
+   exchange withdrawal whose reported destination (`tx.meta["address"]`) is the recipient; its fee row stays a fee).
 7. **Match** (`match.py`): heuristic pairing of what's still unlinked, always confidence < 1.0, greedy and
    one-to-one. Tuned under `matching:` in `settings.yaml`.
 8. **Outputs** (`report.py`, `positions.py`): `classified.csv`, `classified_positions.csv` and
@@ -152,6 +158,13 @@ After classification:
     Inactive wallets (addresses.csv `Status` = inactive, toggled by ⏸/▶ through `accounts.set_inactive`, which adds
     the column if missing and rewrites no other cell) are skipped by `cmd_fetch` unless named by address in `--only`
     or `--include-inactive` is given; their stored history is still classified. Their gaps show as `Gap.sync=False`.
+    Sub-accounts (Solana stake accounts, `accounts.sub_accounts`, read from the store without network) are listed
+    folded under each wallet that controls them, with Open / Closed from the last sync. Their own ⏸ is saved in the
+    git-ignored `sync.yaml` (`config.load_paused`/`save_paused`), not addresses.csv. An open one that is not synced
+    (paused, or every wallet controlling it inactive) gets a warning chip, also on the folded zero-balance line.
+    After every sync job, `accounts.paused_hits` lists the job's new transfers whose other side is a paused account
+    (inactive wallet, paused stake account; exchange withdrawals by `withdrawal_address`), except accounts synced in
+    that job. They go to `data/sync_alerts.json` and stay on the Accounts page until dismissed (`/accounts/alerts/dismiss`).
     Gift recipients (addresses.csv "Gift" labels) have their own section, not the chain groups, one entry per person
     (the label minus the word "Gift", so "Aydin Gift" on three chains is one entry), sub-grouped by chain, then each gift sent there
     (`AppData.gifts_by_recipient`, `Result.gifts` matched to the gift_sent leg's counterparty), FMV at the gift and

@@ -16,8 +16,11 @@ re-read on every sync.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -28,11 +31,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from ..config import GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive
+from ..config import GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive, load_paused, save_paused
 from ..decode.exchanges import norm_symbol as xnorm
 
 ADDRESSES = "addresses.csv"
 LAST_LOG = "data/last_sync.log"  # the latest sync's full log
+ALERTS = "data/sync_alerts.json"  # warnings from syncs, shown on the Accounts page until dismissed
 
 
 @dataclass
@@ -58,7 +62,8 @@ def read_wallets(root: Path, settings: Settings) -> list[Wallet]:
     out: list[Wallet] = []
     with p.open(newline="") as f:
         for r in csv.DictReader(f):
-            r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+            r = {k.strip().lower(): (v or "").strip() for k, v in r.items()
+                 if isinstance(k, str) and isinstance(v, str | None)}  # cells past the header: ignored
             addr, chain, label = r.get("address", ""), r.get("chain", ""), r.get("label", "")
             if not addr:
                 continue
@@ -152,6 +157,78 @@ def append_wallet(root: Path, chain: str, address: str, label: str) -> None:
         if text and not text.endswith("\n"):
             f.write("\n")
         f.write(buf.getvalue())
+
+
+# -- sub-accounts (Solana stake accounts found under a listed wallet) --------------------------------
+@dataclass
+class Sub:
+    address: str
+    chain: str
+    parents: list[str]  # listed wallet addresses that control it (a stake account can have two)
+    lamports: int | None = None  # at the last sync; None = closed
+    known: bool = False  # state recorded by a sync (older syncs didn't)
+    paused: bool = False  # sync.yaml
+
+    @property
+    def key(self) -> str:
+        return f"{self.chain}|{self.address}"
+
+    @property
+    def closed(self) -> bool:
+        return self.known and self.lamports is None
+
+
+def sub_accounts(root: Path, settings: Settings, wallets: list[Wallet]) -> dict[str, list[Sub]]:
+    """{parent Wallet.key: its stake accounts}, from what syncs stored (no network). Stake accounts that are
+    themselves listed in addresses.csv are left out (they have their own row)."""
+    db = root / settings.db_path
+    sol = {w.address: w for w in wallets if w.kind == "solana" and not w.gift}
+    if not sol or not db.exists():
+        return {}
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        found = con.execute("SELECT params, body FROM raw_responses WHERE source='txclass' "
+                            "AND endpoint='solana_stake_accounts'").fetchall()
+        state = {json.loads(p)["account"]: json.loads(b) for p, b in con.execute(
+            "SELECT params, body FROM raw_responses WHERE source='txclass' AND endpoint='solana_stake_state'")}
+    finally:
+        con.close()
+    paused = load_paused(root)
+    subs: dict[str, Sub] = {}
+    out: dict[str, list[Sub]] = defaultdict(list)
+    for params, body in found:
+        parent = sol.get(json.loads(params)["wallet"])
+        if parent is None:
+            continue
+        for a in json.loads(body):
+            if a in sol:
+                continue
+            if a not in subs:
+                st = state.get(a)
+                subs[a] = Sub(a, parent.chain, [], (st or {}).get("lamports"), st is not None, a in paused)
+            subs[a].parents.append(parent.address)
+            out[parent.key].append(subs[a])
+    return dict(out)
+
+
+def set_sub_paused(root: Path, settings: Settings, wallets: list[Wallet], address: str, paused: bool) -> None:
+    """Pause / resume one sub-account in sync.yaml (labelled with its parent wallet)."""
+    subs = {s.address: s for ss in sub_accounts(root, settings, wallets).values() for s in ss}
+    if address not in subs:
+        raise ValueError(f"{address} isn't a stake account of a listed wallet")
+    by_addr = {w.address: w for w in wallets}
+    cur = load_paused(root)
+    labels = {a: _sub_label(subs[a], by_addr) if a in subs else "" for a in cur}
+    if paused:
+        labels[address] = _sub_label(subs[address], by_addr)
+    else:
+        labels.pop(address, None)
+    save_paused(root, labels)
+
+
+def _sub_label(s: Sub, by_addr: dict[str, Wallet]) -> str:
+    p = by_addr.get(s.parents[0])
+    return f"{s.chain} stake {s.address[:6]} under {p.label if p and p.label else s.parents[0][:8]}"
 
 
 # -- counterpart accounts of new transfers ------------------------------------------------------
@@ -353,6 +430,80 @@ def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before:
     return out
 
 
+def paused_hits(path: Path, settings: Settings, wallets: list[Wallet], root: Path, before: set[LegKey],
+                synced: Iterable[str] = ()) -> list[str]:
+    """Transfers not in `before` that went to or came from a paused account: an inactive wallet (addresses.csv) or a
+    paused stake account (sync.yaml). Syncs skip those, so their side of it isn't there. One line each."""
+    if not path.exists():
+        return []
+    skip = {n.strip().lower() for n in synced}
+    off: dict[tuple[str, str], str] = {}  # (chain, address key) -> name
+    for w in wallets:
+        if w.inactive and w.supported and not w.gift and w.address.lower() not in skip:
+            off[(w.chain, _key(w.address))] = f"{w.label or display_address(w.address)} ({w.chain})"
+    for parent, subs in sub_accounts(root, settings, wallets).items():
+        for sa in subs:
+            if sa.paused and sa.address.lower() not in skip:
+                off[(sa.chain, _key(sa.address))] = f"stake account {sa.address[:6]} ({sa.chain}, paused)"
+    if not off:
+        return []
+    exchanges = {c.name for c in settings.chains.values() if c.kind == "exchange"}
+    out: list[str] = []
+    with path.open(newline="") as f:
+        for r in csv.DictReader(f):
+            if (r["chain"], r["tx_hash"], r["leg_id"], r["wallet"]) in before or not r["amount"].strip("-0.") \
+                    or r["subtype"].startswith("spam") or r["leg_role"] == "fee" or r["classification"] == "FAILED":
+                continue
+            if r["chain"] in exchanges:  # the exchange reports where a withdrawal went, not on which listed chain
+                dest = _key(r.get("withdrawal_address") or "")
+                names = [n for (c, a), n in off.items() if dest and a == dest]
+            else:
+                names = [off[k]] if (k := (r["chain"], _key(r["counterparty"]))) in off else []
+            amt = f"{abs(Decimal(r['amount'])).normalize():f}"
+            src = r["wallet_label"] or r["chain"]
+            for n in names:
+                way = f"from {src} to {n}" if r["amount"].startswith("-") else f"from {n} to {src}"
+                line = (f"{r['date_utc'][:10]}: {amt} {r['token']} {way}, which is paused, so its side wasn't "
+                        f"synced ({r['tx_hash'][:24]}…). Re-sync it, or ▶ resume it.")
+                if line not in out:
+                    out.append(line)
+    return out
+
+
+def load_alerts(root: Path) -> list[dict[str, Any]]:
+    p = root / ALERTS
+    try:
+        return list(json.loads(p.read_text())) if p.exists() else []
+    except (OSError, ValueError):
+        return []
+
+
+def add_alerts(root: Path, title: str, lines: list[str]) -> int:
+    """Append warnings (one per line; a line already pending isn't repeated). Returns how many were new."""
+    cur = load_alerts(root)
+    have = {a["id"] for a in cur}
+    new = [{"id": hashlib.sha1(t.encode()).hexdigest()[:12], "text": t, "sync": title, "at": int(time.time())}
+           for t in lines]
+    new = [a for a in new if a["id"] not in have]
+    if new:
+        _write_alerts(root, cur + new)
+    return len(new)
+
+
+def dismiss_alerts(root: Path, ids: Iterable[str] | None = None) -> None:
+    """Remove these warnings (all of them when ids is None)."""
+    keep = [] if ids is None else [a for a in load_alerts(root) if a["id"] not in set(ids)]
+    _write_alerts(root, keep)
+
+
+def _write_alerts(root: Path, alerts: list[dict[str, Any]]) -> None:
+    p = root / ALERTS
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(alerts, indent=1))
+    tmp.replace(p)
+
+
 @dataclass
 class SyncJob:
     title: str
@@ -441,7 +592,8 @@ class Syncer:
         rc = 0
         out = self.root / "classified.csv"
         try:
-            before = leg_keys(out) if follow and self.settings else set()
+            before = leg_keys(out) if self.settings else set()
+            start = before  # the whole job's additions are checked for transfers with paused accounts
             for cmd in job.steps:
                 rc = self._step(job, cmd)
                 if rc != 0:
@@ -465,6 +617,14 @@ class Syncer:
                 if rc != 0:  # classified.csv from the rounds that finished stands: still load it
                     job.log.append("Reloading with the rounds that finished…")
                     self.on_success()
+            if self.settings and rc == 0:
+                hits = paused_hits(out, self.settings, read_wallets(self.root, self.settings), self.root, start,
+                                   follow or [])
+                if hits:
+                    n = add_alerts(self.root, job.title, hits)
+                    job.log.append(f"Warning: {len(hits)} new transfer(s) with a paused account, whose side wasn't "
+                                   f"synced ({n} new on the Accounts page until dismissed):")
+                    job.log.extend(f"  {h}" for h in hits)
             if rc == 0:
                 job.log.append("Reloading portfolio and tax data…")
                 self.on_success()
