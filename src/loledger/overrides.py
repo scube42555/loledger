@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from .config import norm_address
 from .rules import Classified, Cls
 
 
@@ -31,6 +32,7 @@ def apply_overrides(rows: list[Classified], rules: list[dict[str, Any]]) -> list
         if rule.get("tx_hash"):
             hashes.add(_hash(rule["tx_hash"]))
         cp, wallet = rule.get("counterparty"), rule.get("wallet")
+        dest = norm_address(str(rule["withdrawal_address"])) if rule.get("withdrawal_address") else ""
         cls = Cls(rule["classification"])
         n = 0
         for r in rows:
@@ -43,13 +45,17 @@ def apply_overrides(rows: list[Classified], rules: list[dict[str, Any]]) -> list
                 continue
             if wallet and m.wallet != wallet:
                 continue
+            if dest and norm_address(str(r.tx.meta.get("address") or "")) != dest:
+                continue  # an exchange withdrawal: the destination the exchange reports
+            if r.subtype in (rule.get("not_subtypes") or ()):
+                continue
             if rule.get("direction") == "out" and m.amount >= 0 or rule.get("direction") == "in" and m.amount <= 0:
                 continue
             if rule.get("only_classification") and r.classification.value != rule["only_classification"]:
                 continue
             if rule.get("token") and m.symbol != rule["token"]:
                 continue
-            if not (hashes or cp or wallet):
+            if not (hashes or cp or wallet or dest):
                 continue  # a rule must name something specific
             r.classification, r.subtype, r.confidence = cls, str(rule.get("subtype", "")), 1.0
             r.reason = f"user-confirmed: {rule.get('reason', '')}"
@@ -63,7 +69,14 @@ def apply_overrides(rows: list[Classified], rules: list[dict[str, Any]]) -> list
 
 
 def gift_rules(gifts: list[Any]) -> list[dict[str, Any]]:
-    """One rule per gift recipient listed in addresses.csv: everything the user's wallets sent there is a gift."""
-    return [{"counterparty": g.address, "direction": "out", "classification": "OTHER", "subtype": "gift_sent",
-             "reason": f"gift to {g.label} (recipient listed as a Gift in addresses.csv, not the user's wallet)"}
-            for g in gifts]
+    """Per gift recipient listed in addresses.csv: everything the user's wallets sent there is a gift, and so is
+    an exchange withdrawal the exchange reports as going there (its separate withdrawal-fee row stays a fee)."""
+    out: list[dict[str, Any]] = []
+    for g in gifts:
+        why = f"gift to {g.label} (recipient listed as a Gift in addresses.csv, not the user's wallet)"
+        out.append({"counterparty": g.address, "direction": "out", "classification": "OTHER", "subtype": "gift_sent",
+                    "reason": why})
+        out.append({"withdrawal_address": g.address, "direction": "out", "classification": "OTHER",
+                    "subtype": "gift_sent", "not_subtypes": ["exchange_withdrawal_fee"],
+                    "reason": f"{why}; sent from an exchange"})
+    return out

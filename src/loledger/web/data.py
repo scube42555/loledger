@@ -153,8 +153,9 @@ class AppData:
             for r in csv.DictReader(f):
                 acct = account(r["chain"], r["wallet"])
                 last[acct] = max(last[acct], int(r["timestamp"]))
-                if r["subtype"].split(":")[0] == "gift_sent" and r["counterparty"]:
-                    cp, gf = norm_address(r["counterparty"]), family(r["token"])
+                to = r.get("withdrawal_address") or r["counterparty"]  # sent from an exchange: where it went
+                if r["subtype"].split(":")[0] == "gift_sent" and to:
+                    cp, gf = norm_address(to), family(r["token"])
                     gift_to[(r["tx_hash"], acct, gf)] = cp
                     gift_to.setdefault((r["tx_hash"], gf), cp)
                 if not r["usd_price"] or r["subtype"].startswith("spam"):

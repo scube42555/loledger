@@ -62,3 +62,27 @@ def test_override_filters_by_token_and_sets_link_role_and_handles_unquoted_hex()
                               "subtype": "lp_add", "leg_role": "in", "linked_tx_hash": "PlaceSig"}])
     assert (a.classification, a.leg_role, a.linked_tx_hash) == (Cls.ORDER_FILLED, "in", "PlaceSig")
     assert b.classification == Cls.TRANSFER
+
+
+def test_exchange_withdrawal_to_a_gift_recipient_is_a_gift_but_its_fee_stays_a_fee(tmp_path: Any) -> None:
+    from loledger.config import load_settings, load_wallets, split_gifts
+    from loledger.overrides import gift_rules
+
+    p = tmp_path / "a.csv"
+    p.write_text("Address,Chain,Label\nbc1qkid,Bitcoin,Kid Gift\n0xAbC0000000000000000000000000000000000009,Ethereum,"
+                 "Pal Gift\n")
+    _, gifts = split_gifts(load_wallets(p, load_settings(None)))
+
+    def wd(h: str, dest: str, amount: str, sub: str) -> Classified:
+        r = _row(h, "okx")
+        tx = dataclasses.replace(r.tx, chain="OKX", meta={"address": dest, "network": "BTC-Bitcoin"})
+        m = dataclasses.replace(r.movement, chain="OKX", asset_kind=AssetKind.EXCHANGE, amount=Decimal(amount))
+        return Classified(m, tx, Cls.TRANSFER if sub == "withdrawal_to_chain" else Cls.OTHER, sub, "", 1.0, "x")
+
+    send, fee = wd("w1", "bc1qkid", "-0.001", "withdrawal_to_chain"), wd("w1", "bc1qkid", "-0.00001", "exchange_withdrawal_fee")
+    evm = wd("w2", "0xabc0000000000000000000000000000000000009", "-5", "withdrawal_to_chain")  # case-insensitive
+    other = wd("w3", "bc1qmine", "-1", "withdrawal_to_chain")
+    apply_overrides([send, fee, evm, other], gift_rules(gifts))
+    assert (send.classification, send.subtype) == (Cls.OTHER, "gift_sent")
+    assert evm.subtype == "gift_sent"
+    assert (fee.subtype, other.subtype) == ("exchange_withdrawal_fee", "withdrawal_to_chain")
