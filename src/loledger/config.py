@@ -160,9 +160,17 @@ class WalletSpec:
     chain: ChainConfig
     label: str
     gift: bool = False  # label says "Gift": a recipient of the user's gifts, not one of the user's wallets
+    inactive: bool = False  # Status column says inactive: skipped by full syncs, its stored history still used
 
 
 GIFT_LABEL = re.compile(r"\bgift\b", re.IGNORECASE)
+INACTIVE = "inactive"  # what the web app writes in addresses.csv's Status column
+INACTIVE_STATUSES = frozenset({INACTIVE, "deprecated", "archived", "retired", "dormant"})
+
+
+def is_inactive(status: str) -> bool:
+    """addresses.csv Status: an inactive wallet isn't fetched unless named (`--only <address>`)."""
+    return status.strip().lower() in INACTIVE_STATUSES
 
 
 def split_gifts(ws: list[WalletSpec]) -> tuple[list[WalletSpec], list[WalletSpec]]:
@@ -172,7 +180,7 @@ def split_gifts(ws: list[WalletSpec]) -> tuple[list[WalletSpec], list[WalletSpec
 
 
 def load_wallets(path: Path, settings: Settings, chain_override: str | None = None) -> list[WalletSpec]:
-    """Read addresses.csv. Columns (case-insensitive): address (required), chain, label."""
+    """Read addresses.csv. Columns (case-insensitive): address (required), chain, label, status ("inactive")."""
     with path.open(newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
@@ -208,7 +216,9 @@ def load_wallets(path: Path, settings: Settings, chain_override: str | None = No
             if (chain.name, addr) in seen:
                 continue
             seen.add((chain.name, addr))
-            wallets.append(WalletSpec(address=addr, chain=chain, label=label, gift=bool(GIFT_LABEL.search(label))))
+            status = (row.get(cols["status"], "") if "status" in cols else "") or ""
+            wallets.append(WalletSpec(address=addr, chain=chain, label=label, gift=bool(GIFT_LABEL.search(label)),
+                                      inactive=is_inactive(status)))
     for name, n in unsupported.items():
         log.warning("skipping %d row(s) for chain %r: no adapter (supported: %s)", n, name, ", ".join(settings.chains))
     return wallets

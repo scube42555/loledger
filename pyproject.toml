@@ -19,7 +19,7 @@ loledger = "loledger.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-loledger = ["settings.yaml", "registry/*.yaml", "registry/abis/*.json", "web/templates/*.html", "web/static/*"]
+loledger = ["settings.yaml", "registry/*.yaml", "registry/abis/*.json", "web/templates/*.html", "web/static/*", "web/static/chains/*"]
 
 [tool.mypy]
 strict = true

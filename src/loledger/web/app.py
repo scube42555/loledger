@@ -64,6 +64,14 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     data = AppData(root, pre, post)
     syncer = acc.Syncer(root, data.refresh, data.settings, lambda: data.profile.closed_accounts)
     app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address)
+    logos = {f.stem for f in (Path(__file__).parent / "static" / "chains").glob("*.webp")}
+
+    def chain_logo(chain: str) -> str:
+        """URL of the chain's logo (static/chains/<name>.webp, from DefiLlama's icon set), or "" for none."""
+        name = chain.lower()
+        return url_for("static", filename=f"chains/{name}.webp") if name in logos else ""
+
+    app.jinja_env.globals["chain_logo"] = chain_logo
 
     @app.context_processor
     def common() -> dict[str, Any]:
@@ -115,6 +123,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                    r["w"].label.lower(), r["w"].address))
             for r in rs:  # shown as $0 (value rounds to whole dollars): folded under one "zero-balance" row
                 r["zero"] = r["v"] is not None and r["v"]["mv"] < Decimal("0.5")
+                r["hidden"] = r["zero"] or (r["w"].inactive and r["v"] is not None)  # inactive: skipped by syncs
         def ex_source(name: str) -> str:
             from ..adapters.exchange import gemini, okx
 
@@ -249,6 +258,22 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                 syncer.sync_one(w)
         except RuntimeError as e:
             return accounts(error=str(e)), 409
+        return redirect(url_for("accounts"))
+
+    @app.post("/accounts/status")
+    def account_status() -> Any:
+        """Mark a wallet inactive (Sync all and follow-up syncs skip it; its stored history stays) or active again."""
+        chain, address = request.form.get("chain", ""), request.form.get("address", "")
+        w = next((x for x in acc.read_wallets(root, data.settings) if x.chain == chain and x.address == address), None)
+        if w is None or w.gift:
+            abort(400, "unknown wallet")
+        if syncer.busy:
+            return accounts(error="Wait for the running sync to finish before changing a wallet."), 409
+        try:
+            acc.set_inactive(root, data.settings, w, request.form.get("inactive") == "1")
+        except ValueError as e:
+            return accounts(error=str(e)), 400
+        data.reset_unpaired()
         return redirect(url_for("accounts"))
 
     @app.get("/accounts/sync/status")

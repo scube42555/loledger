@@ -277,6 +277,11 @@ class AppData:
                                           read_wallets(self.root, self.settings), self.profile.closed_accounts)
             return self._unpaired
 
+    def reset_unpaired(self) -> None:
+        """addresses.csv changed (e.g. a wallet marked inactive): recompute on the next page load."""
+        with self.lock:
+            self._unpaired = None
+
     # -- portfolio --------------------------------------------------------------------------------
     def accounts(self) -> list[tuple[str, str]]:
         accts = sorted({a for (a, f), lots in self.res.holdings.items() if lots and "@" not in f} | set(self.cash))

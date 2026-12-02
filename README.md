@@ -80,6 +80,9 @@ stake1u...,Cardano,
 - `Chain` is matched case-insensitively against the chain name, its aliases, or its chain id in
   `src/loledger/settings.yaml`.
 - `Label` is optional and is copied into the outputs.
+- `Status` is optional. `inactive` (or `deprecated`, `archived`, `retired`, `dormant`) marks a wallet you no longer
+  use: `run`/`fetch` skip it (its stored history is still classified) unless it is named with `--only <address>`
+  or `--include-inactive` is given. The Accounts page sets it with the ⏸ / ▶ button.
 
 ## Usage
 
@@ -180,6 +183,8 @@ The web app has four pages:
   accounts (a wallet in `addresses.csv`, or an exchange) that doesn't have its side of it yet, that account is
   synced right after, and so on along the chain until no new account turns up. Each account is synced at
   most once, so at worst this is a Sync All (gift recipients and closed accounts are skipped).
+  ⏸ marks a wallet inactive (e.g. Solana stake accounts that take minutes to re-fetch): Re-sync all and the
+  follow-up syncs skip it, while its own ↻ Re-sync still fetches it; ▶ makes it active again.
   A deposit from an address nobody recognises also syncs the exchanges you have API keys for (it may be one of
   their withdrawals). A Cardano transaction one wallet signed but another wallet's sync fetched shows as
   "Needs sync" (only its fee is known) until the signing wallet is synced, which happens automatically.

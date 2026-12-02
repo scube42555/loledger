@@ -28,7 +28,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from ..config import GIFT_LABEL, ConfigError, Settings, display_address
+from ..config import GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive
 from ..decode.exchanges import norm_symbol as xnorm
 
 ADDRESSES = "addresses.csv"
@@ -43,6 +43,7 @@ class Wallet:
     supported: bool
     gift: bool
     kind: str = ""
+    inactive: bool = False  # Status "inactive": left out of Sync all and follow-ups; its own Re-sync still fetches it
 
     @property
     def key(self) -> str:
@@ -61,12 +62,52 @@ def read_wallets(root: Path, settings: Settings) -> list[Wallet]:
             addr, chain, label = r.get("address", ""), r.get("chain", ""), r.get("label", "")
             if not addr:
                 continue
+            gift, off = bool(GIFT_LABEL.search(label)), is_inactive(r.get("status", ""))
             try:
                 c = settings.resolve_chain(chain)
-                out.append(Wallet(addr, c.name, label, True, bool(GIFT_LABEL.search(label)), c.kind))
+                out.append(Wallet(addr, c.name, label, True, gift, c.kind, off))
             except ConfigError:
-                out.append(Wallet(addr, chain or "(no chain)", label, False, bool(GIFT_LABEL.search(label))))
+                out.append(Wallet(addr, chain or "(no chain)", label, False, gift, inactive=off))
     return out
+
+
+def set_inactive(root: Path, settings: Settings, w: Wallet, inactive: bool) -> None:
+    """Mark this addresses.csv row (chain + address) inactive or active again, in a Status column (added when
+    missing). Every other cell is written back as it was typed."""
+    p = root / ADDRESSES
+    with p.open(newline="") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return
+    head = [h.strip().lower() for h in rows[0]]
+    if "address" not in head:
+        raise ValueError(f"{ADDRESSES} has no Address column")
+    if "status" not in head:
+        rows[0].append("Status")
+        head.append("status")
+    ia, ic, i_s = head.index("address"), head.index("chain") if "chain" in head else -1, head.index("status")
+    want = _key(w.address) if w.kind == "evm" else w.address
+    hit = False
+    for r in rows[1:]:
+        if len(r) <= ia:
+            continue
+        chain = r[ic].strip() if 0 <= ic < len(r) else ""
+        try:
+            chain = settings.resolve_chain(chain).name
+        except ConfigError:
+            pass
+        addr = r[ia].strip()
+        if chain == w.chain and (_key(addr) if w.kind == "evm" else addr) == want:
+            r.extend([""] * (len(head) - len(r)))
+            r[i_s] = INACTIVE if inactive else ""
+            hit = True
+    if not hit:
+        raise ValueError(f"{w.address} ({w.chain}) isn't in {ADDRESSES}")
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(r + [""] * (len(head) - len(r)) if any(r) else r for r in rows)
+    tmp = p.with_suffix(".csv.tmp")
+    tmp.write_text(buf.getvalue())
+    tmp.replace(p)
 
 
 def chain_choices(settings: Settings) -> list[str]:
@@ -148,9 +189,10 @@ def network_chain(net: str, settings: Settings) -> str:
 
 @dataclass(frozen=True)
 class Gap:
-    """One transfer whose other side is missing; sync = whether syncing that account can fill it."""
+    """One transfer whose other side is missing; sync = whether syncing that account can fill it (`why` not)."""
     text: str
     sync: bool = True
+    why: str = ""
 
 
 def leg_keys(path: Path) -> set[LegKey]:
@@ -199,7 +241,8 @@ def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before:
     (matched) withdrawal from that exchange. Also: a wallet whose row only stands in for a tx it signed
     (`awaiting_sync`), and, for a deposit from an address nobody recognises, the `api` exchanges (it may be one of
     their withdrawals; their sync only fetches the latest days). Skipped: the accounts just synced, gift recipients, unsupported
-    chains, closed exchanges, and transfers already linked or whose tx the other wallet already has."""
+    chains, closed exchanges, and transfers already linked or whose tx the other wallet already has. Inactive wallets
+    are listed but not synced (sync=False): only their own Re-sync fetches them."""
     if not path.exists():
         return {}
     with path.open(newline="") as f:
@@ -239,15 +282,19 @@ def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before:
               if r["subtype"].startswith("from_exchange:") and r["linked_tx_hash"] and r["chain"] not in exchanges.values()
               and (ex := exchanges.get(r["subtype"].split(":", 1)[1].lower()))}
     out: dict[str, list[Gap]] = {}
+    inactive = {w.address.lower() for w in ok if w.inactive} - {w.address.lower() for w in ok if not w.inactive}
 
     def add(name: str, r: dict[str, str], where: str, text: str = "", sync: bool = True) -> None:
         if name.lower() in skip:
             return
+        why = "" if sync else "sync won't help"
+        if sync and name.lower() in inactive:
+            sync, why = False, "inactive: Re-sync it by hand"
         if not text:
             amt = f"{abs(Decimal(r['amount'])).normalize():f}"
             text = (f"{amt} {r['token']} {'to' if r['amount'].startswith('-') else 'from'} {where} "
                     f"({r['wallet_label'] or r['chain']} {r['tx_hash'][:18]}…)")
-        gap = Gap(f"{r['date_utc'][:10]}: {text}", sync)
+        gap = Gap(f"{r['date_utc'][:10]}: {text}", sync, why)
         if gap not in out.setdefault(name, []):
             out[name].append(gap)
 
@@ -348,6 +395,7 @@ class Syncer:
         return [sys.executable, "-m", "loledger.cli", *args]
 
     def sync_all(self) -> SyncJob:
+        """Every wallet and exchange except inactive wallets (addresses.csv Status), which keep their stored history."""
         return self._start("Re-sync all accounts", [self._cli("run", "--addresses", ADDRESSES, "--out", "classified.csv",
                                                               "--refresh")])
 

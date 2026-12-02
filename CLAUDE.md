@@ -149,6 +149,9 @@ After classification:
     An exchange withdrawal's destination chain comes from its `withdrawal_network` (`accounts.network_chain`), else
     the one listed chain where the token is native; a network the address isn't listed on is shown but not synced
     (`Gap.sync`). The sync log keeps every line (`SyncJob.status(since)` hands out new ones; `data/last_sync.log`).
+    Inactive wallets (addresses.csv `Status` = inactive, toggled by ⏸/▶ through `accounts.set_inactive`, which adds
+    the column if missing and rewrites no other cell) are skipped by `cmd_fetch` unless named by address in `--only`
+    or `--include-inactive` is given; their stored history is still classified. Their gaps show as `Gap.sync=False`.
     Gift recipients (addresses.csv "Gift" labels) have their own section, not the chain groups, one entry per person
     (the label minus the word "Gift", so "Aydin Gift" on three chains is one entry), sub-grouped by chain, then each gift sent there
     (`AppData.gifts_by_recipient`, `Result.gifts` matched to the gift_sent leg's counterparty), FMV at the gift and

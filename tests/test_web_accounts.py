@@ -277,3 +277,26 @@ def test_network_labels_map_to_chains() -> None:
                          ("CCHAIN", "Avalanche"), ("ethereum", "Ethereum"), ("NIGHT-Cardano", "Cardano"), ("", "")]:
         assert acc.network_chain(label, S) == chain
     assert acc.network_chain("BEP20", S) == "BEP20"  # not a chain we read
+
+
+def test_set_inactive_adds_a_status_column_and_keeps_every_other_cell(tmp_path: Path) -> None:
+    (tmp_path / "addresses.csv").write_text("Address,Chain,Label,Note\n0xAbC0000000000000000000000000000000000001,eth,"
+                                            'Main,"x, y"\n0xAbC0000000000000000000000000000000000001,Base,Main\nSoX,Solana,S\n')
+    ws = acc.read_wallets(tmp_path, S)
+    acc.set_inactive(tmp_path, S, ws[0], True)  # Ethereum row only, matched case-insensitively
+    assert (tmp_path / "addresses.csv").read_text() == (
+        "Address,Chain,Label,Note,Status\n0xAbC0000000000000000000000000000000000001,eth,Main,\"x, y\",inactive\n"
+        "0xAbC0000000000000000000000000000000000001,Base,Main,,\nSoX,Solana,S,,\n")
+    assert [w.inactive for w in acc.read_wallets(tmp_path, S)] == [True, False, False]
+    acc.set_inactive(tmp_path, S, ws[0], False)
+    assert not any(w.inactive for w in acc.read_wallets(tmp_path, S))
+
+
+def test_inactive_wallet_gaps_are_listed_but_not_synced(tmp_path: Path) -> None:
+    p = tmp_path / "classified.csv"
+    p.write_text(HEAD + _row("Ethereum", "0x1", A, "-1", cp=B, cls="INTERNAL_TRANSFER"))
+    ws = [acc.Wallet(A, "Ethereum", "Main", True, False, "evm"),
+          acc.Wallet(B, "Ethereum", "Cold", True, False, "evm", inactive=True)]
+    [gap] = acc.unpaired(p, S, ws)[B]
+    assert (gap.sync, gap.why) == (False, "inactive: Re-sync it by hand")
+    assert acc.counterparts(p, S, ws, set(), [A]) == {}

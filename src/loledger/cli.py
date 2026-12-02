@@ -61,9 +61,18 @@ def cmd_fetch(args: argparse.Namespace, settings: Settings, store: Store) -> int
     if only:  # fetch just these; everything else is classified from what the store already holds
         print(f"fetching only: {', '.join(only)} (other wallets and exchanges from the local store)")
     by_chain: dict[str, list[WalletSpec]] = defaultdict(list)
+    idle: list[WalletSpec] = []
     for w in wallets:
+        named = bool(only) and _selected(only, w.address)
+        if w.inactive and not named and not getattr(args, "include_inactive", False):
+            if _selected(only, w.address, w.chain.name, *w.chain.aliases):
+                idle.append(w)  # inactive: only fetched when named by address (or --include-inactive)
+            continue
         if _selected(only, w.address, w.chain.name, *w.chain.aliases):
             by_chain[w.chain.name].append(w)
+    if idle:
+        print(f"skipping {len(idle)} inactive wallet(s) (addresses.csv Status), using their stored history: "
+              + ", ".join(f"{w.label or _short(w.address)} ({w.chain.name})" for w in idle))
     for chain_name, ws in by_chain.items():
         chain = ws[0].chain
         mine = [w for w in wallets if w.chain.name == chain_name]  # every listed wallet on the chain, selected or not
@@ -1298,6 +1307,8 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--refresh", action="store_true", help="re-fetch the newest (tail) page of each endpoint")
     f.add_argument("--no-names", action="store_true", help="skip verified-contract-name lookups")
     f.add_argument("--top", type=int, default=30)
+    f.add_argument("--include-inactive", action="store_true",
+                   help="also fetch wallets whose addresses.csv Status is inactive")
     f.add_argument("--only", nargs="+", metavar="NAME", help="fetch only these wallets / chains / exchanges")
 
     v = sub.add_parser("verify", help="compare computed balances with live on-chain balances")
@@ -1319,6 +1330,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-prices", action="store_true", help="skip USD enrichment")
     r.add_argument("--summary", help="summary markdown path (default: <out>_summary.md)")
     r.add_argument("--no-match", action="store_true", help="skip heuristic matching")
+    r.add_argument("--include-inactive", action="store_true",
+                   help="also fetch wallets whose addresses.csv Status is inactive")
     r.add_argument("--only", nargs="+", metavar="NAME",
                    help="fetch only these wallets / chains / exchanges (address, chain or exchange name); the rest "
                         "is classified from the local store")
