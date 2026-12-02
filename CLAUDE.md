@@ -171,6 +171,8 @@ After classification:
   themes working).
 - To check a UI change visually: start `loledger serve --port 8799` in the background, then run
   `chromium --headless --screenshot=… --window-size=1400,2000 http://127.0.0.1:8799/<page>`.
+  Stop that server when done (`pkill -f "serve --port 8799"`): a background server outlives the session and
+  keeps serving stale code. The user's own server runs on the default port (8765); never touch it.
 
 ## Tax and accounting rules (user decisions: don't change without asking)
 

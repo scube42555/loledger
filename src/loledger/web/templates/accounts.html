@@ -65,7 +65,9 @@
   </form>
   <button class="btn primary" onclick="document.getElementById('add').showModal()">+ Add account</button>
 </div>
-{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+{% if error and not form %}<div class="notice row" id="error">{{ error }}
+  <button class="x" type="button" onclick="this.parentElement.remove()" title="Dismiss">×</button></div>{% endif %}
+{% if error %}<script>history.replaceState(null, '', "{{ url_for('accounts') }}");  // a reload is a fresh GET, not a re-sent form</script>{% endif %}
 
 <section class="card sync {{ 'hide' if not job }}" id="sync">
   <div class="sync-head">
@@ -217,8 +219,9 @@
 {% endif %}
 
 
-<dialog id="add" class="modal" {{ 'open' if error and form }}>
+<dialog id="add" class="modal">
   <div class="modal-head"><h3>Add an account</h3><button class="x" type="button" onclick="this.closest('dialog').close()">×</button></div>
+  {% if error and form %}<div class="notice">{{ error }}</div>{% endif %}
   <form method="post" action="{{ url_for('account_add') }}" class="stack pad">
     <label>Chain
       <select class="input" name="chain" id="chain" onchange="document.getElementById('other').hidden = this.value !== '__other'" required>
@@ -237,6 +240,7 @@
     <div><button class="btn primary">Add account</button></div>
   </form>
 </dialog>
+{% if error and form %}<script>document.getElementById('add').showModal();  // a rejected add: reopen the form, centred, with its values</script>{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>
