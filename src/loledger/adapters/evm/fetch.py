@@ -23,6 +23,7 @@ from ...config import ChainConfig, ConfigError
 from ...http import HttpClient, TransientError
 from ...store import Store
 from .atomic import AtomicChange, find_atomic_changes
+from .logs import LogsExplorer
 
 log = logging.getLogger(__name__)
 
@@ -251,8 +252,13 @@ class EvmFetcher:
                  explorer_http: HttpClient | None = None, rpc_http: HttpClient | None = None) -> None:
         self.chain = chain
         self.store = store
-        self.explorer = ExplorerClient(chain, store, explorer_http or HttpClient(chain.explorer_rps),
-                                       refresh_tail=refresh_tail)
+        self.explorer: ExplorerClient | LogsExplorer
+        if chain.explorer == "rpc_logs":  # no usable explorer: token transfers from the RPC's eth_getLogs
+            self.explorer = LogsExplorer(chain, store, explorer_http or HttpClient(chain.explorer_rps),
+                                         refresh_tail=refresh_tail)
+        else:
+            self.explorer = ExplorerClient(chain, store, explorer_http or HttpClient(chain.explorer_rps),
+                                           refresh_tail=refresh_tail)
         self.rpc = RpcClient(chain, store, rpc_http or HttpClient(chain.rpc_rps))
         self.beacon: ExplorerClient | None = None
         if chain.beacon_withdrawals:

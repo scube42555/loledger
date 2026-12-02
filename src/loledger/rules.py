@@ -23,7 +23,8 @@ from .model import NATIVE_ASSET, AssetKind, Movement, TxContext
 from .registry import ZERO, Registry, norm_symbol
 
 CHIA_BUNDLE_CP = "chia:other_inputs_in_same_spend"  # = adapters.chia.normalize.BUNDLE_CP
-URLISH = re.compile(r"https?|www\.|\.(com|io|org|net|xyz|app|gift|site|finance|top|cc|me)\b|t\.me|visit|claim|reward",
+URLISH = re.compile(r"https?|www\.|\.(com|io|org|net|xyz|app|gift|site|finance|top|cc|me|fun|vip|club|lol|link|live|"
+                    r"online|info|pro|ai)\b|t\.me|visit|claim|reward",
                     re.IGNORECASE)
 FEE_SHARE = Decimal("0.01")  # an extra outflow of a sold asset <= 1% of the total is a fee leg
 APPROVE_IDS = {"0x095ea7b3": "approval", "0x39509351": "approval", "0xa22cb465": "approval"}
@@ -140,7 +141,9 @@ def spam_reason(m: Movement, tx: TxContext, ctx: RuleContext) -> tuple[str, str]
         return None
     reg = ctx.registry
     if m.asset_kind in (AssetKind.ERC721, AssetKind.ERC1155) and m.amount > 0:
-        return "spam_nft", "unsolicited NFT/1155 received in a tx the wallet did not send"
+        known = reg.contracts.get(m.asset_id.split(":")[0].lower())
+        if known is None or known.kind != "nft_collection":  # registry: genuine collections (e.g. POAP)
+            return "spam_nft", "unsolicited NFT/1155 received in a tx the wallet did not send"
     if m.amount == 0:
         return "spam_address_poisoning", "zero-value transfer in a tx the wallet did not send (address poisoning)"
     note = str(tx.meta.get("note") or "")

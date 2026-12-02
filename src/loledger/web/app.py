@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 
 from .. import form1099da, taxestimate
 from ..config import GIFT_LABEL, display_address, norm_address
 from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
+from . import nfts as nft
 from . import transactions as txn
 from .data import CATEGORIES, PARKED, AppData, account_label
 
@@ -95,8 +96,37 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             s = data.year_summary(y)
             tax.append({"year": y, "gains": s["total"], "income": s["income"], "carry_in": sum(s["carry_in"]),
                         "deducted": s["deducted"], "carry_out": sum(s["carry_out"])})
+        held, n_spam = nft.held(root / "classified.csv", data.settings, account)
         return render_template("portfolio.html", a=a, account=account, accounts=data.accounts(), tax=tax,
-                               history=data.history(), show_all=request.args.get("all") == "1")
+                               history=data.history(), show_all=request.args.get("all") == "1",
+                               nfts=held, nft_spam=n_spam)
+
+    def _nft(key: str) -> nft.Nft:
+        if not nft.safe_key(key):
+            abort(404)
+        found = next((n for n in nft.held(root / "classified.csv", data.settings)[0] if n.key == key), None)
+        if found is None:
+            abort(404, "not an NFT you hold")
+        return found
+
+    @app.get("/nfts/<key>/meta")
+    def nft_meta(key: str) -> Response:
+        """The NFT's name, description and image (fetched once, then from data/nft_cache/)."""
+        if request.args.get("retry"):
+            nft.forget(root, key)
+        m = nft.metadata(root, data.settings, _nft(key))
+        return jsonify({**m, "image": url_for("nft_image", key=key) if m.get("image") else ""})
+
+    @app.get("/nfts/<key>/image")
+    def nft_image(key: str) -> Response:
+        """The cached image, served as an untrusted file (no scripts, even in an SVG)."""
+        m = nft.metadata(root, data.settings, _nft(key))
+        if not m.get("image"):
+            abort(404)
+        resp = send_from_directory((root / nft.CACHE).resolve(), m["image"], max_age=86400)
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
 
     # -- accounts ----------------------------------------------------------------------------------
     @app.get("/accounts")
@@ -104,6 +134,10 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         values = data.account_values()
         held = data.account_assets()
         wallets = acc.read_wallets(root, data.settings)
+        nft_count: dict[str, int] = {}  # engine account -> NFTs held (spam left out)
+        for held_nft in nft.held(root / "classified.csv", data.settings)[0]:
+            for k, _ in held_nft.wallets:
+                nft_count[k] = nft_count.get(k, 0) + 1
         groups: dict[str, list[dict[str, Any]]] = {}
         seen: set[str] = set()
         for w in sorted((w for w in wallets if not w.gift), key=lambda w: (w.label.lower(), w.address)):
@@ -117,7 +151,10 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             assets = [] if dup else sorted((a for k in keys for a in held.get(k, [])),
                                            key=lambda a: (-(a["mv"] or 0), a["symbol"]))
             groups.setdefault(w.chain, []).append({"w": w, "v": v, "dup": dup, "account": keys[0] if keys else "",
-                                                   "assets": assets})
+                                                   "assets": assets,
+                                                   "nfts": 0 if dup else sum(nft_count.get(k, 0) for k in
+                                                                             data.wallet_accounts(w.chain, w.address,
+                                                                                                  w.label))})
         subs = acc.sub_accounts(root, data.settings, wallets)  # Solana stake accounts, under their wallet
         by_addr = {w.address: w for w in wallets}
         for rs in groups.values():

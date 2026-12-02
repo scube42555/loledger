@@ -35,6 +35,10 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    `store.py`), so re-runs make no network calls. `--refresh` re-fetches only the newest page.
    - **EVM:** Routescan/Etherscan account lists plus an RPC receipt per tx. A full page is cut before its last
      block, so no rows are lost or duplicated even though the explorer gives no log index.
+     Chains with no usable free explorer (Gnosis) use `explorer: rpc_logs` (`adapters/evm/logs.py`): the token
+     transfers come from the RPC's own eth_getLogs (Transfer / TransferSingle / TransferBatch to or from the wallet),
+     shaped as tokentx / tokennfttx / token1155tx rows and cached with the block read through (refresh reads only
+     newer blocks). Plain native transfers and the wallet's token-less sends aren't visible (warned if nonce > 0).
    - **Avalanche atomic C↔P/X imports/exports** (`adapters/evm/atomic.py`): found by comparing computed
      balances against `balancehistory` and bisecting to the exact block.
    - **Cardano:** Koios `account_txs` + `tx_info` + `datum_info`. A wallet is a stake key; addr1 rows resolve
@@ -131,7 +135,10 @@ After classification:
 - `web/app.py` holds the routes. `web/data.py` (`AppData`) holds one cost-basis run, live prices (5-minute
   cache) and per-year `TaxYear` caches. Clear `_years[year]` when anything that affects a year changes.
 - **Pages:**
-  - **Portfolio:** `/portfolio?account=…`.
+  - **Portfolio:** `/portfolio?account=…`. Its NFTs section (`web/nfts.py`) lists ERC-721/1155 held (net of
+    classified.csv legs, spam only counted). Each card's metadata and image are fetched on demand from the token's
+    tokenURI / uri (chain RPC; ipfs:// via ipfs.io), cached in `data/nft_cache/` (network errors aren't cached), and
+    served by `/nfts/<key>/image` with a sandbox CSP. Spam NFTs are never fetched (their links are scam sites).
   - **Accounts:** `/accounts`, backed by `web/accounts.py`. Wallets are grouped by chain (largest balance first) and read straight
     from addresses.csv, with exchanges listed separately. The Add form appends to addresses.csv. Re-sync
     runs the CLI in a background subprocess, one job at a time (`Syncer`). For one wallet that's
@@ -213,8 +220,10 @@ After classification:
 
 - **Unknown contract or script in the summary:** add it to `registry/evm_<chain>.yaml` (`kind` is one of
   router, settlement, order_book, order_router, escrow, lp_pool, lp_nft, bridge, yield_vault, staking,
-  exchange, spam_distributor, limit_order_protocol). For Cardano, add it to `registry/cardano.yaml` under
-  `scripts`.
+  exchange, spam_distributor, limit_order_protocol, nft_collection). `nft_collection` marks a genuine collection
+  (e.g. POAP) so NFTs minted to the wallet aren't classed as spam. `fake_unless_listed: [symbols]` makes tokens using
+  a well-known symbol at an address not under `tokens` fakes (spam). For Cardano, add it to `registry/cardano.yaml`
+  under `scripts`.
 - **Missing price:** add an entry to `price_aliases` in the chain's registry file.
 - **New EVM chain:** add a block to `settings.yaml` (chain id, explorer, RPC, DefiLlama `price_chain`,
   `native_price_id`) and a registry YAML for it.

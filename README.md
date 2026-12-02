@@ -7,7 +7,8 @@ the rule or evidence behind it. The tool links orders to their fills and LP depo
 withdrawals, prices everything in USD at the time it happened, and writes a summary report.
 
 Supported:
-- **EVM:** Avalanche C-Chain, Ethereum, Base, Polygon, Arbitrum.
+- **EVM:** Avalanche C-Chain, Ethereum, Base, Polygon, Arbitrum, Gnosis (token and NFT transfers only, read from
+  the chain's RPC: no free explorer covers it).
 - **Other chains:** Cardano, Solana, Sui, Algorand, Injective, Cosmos Hub, dYdX, Hedera, Chia, Bitcoin, Doge, Kaspa.
 - **Exchanges:** Crypto.com, OKX and Gemini through their APIs (read-only keys in `.env`), and MEXC, Gemini, OKX,
   Binance.US and Coinbase through export files in `exports/`. You can drop newer exports next to older ones:
@@ -176,7 +177,8 @@ loledger serve                       # http://127.0.0.1:8765/ (local only)
 ```
 
 The web app has four pages:
-- **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account.
+- **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account, and the NFTs
+  you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded.
 - **Accounts:** wallets grouped by chain, with value per wallet. You can add a wallet (it is appended to
   `addresses.csv`), re-sync one wallet, or re-sync everything. A sync runs the same `loledger` commands as
   above and shows their output live (every line; "open full log" shows it as text, and the last sync's log is

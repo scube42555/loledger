@@ -25,6 +25,8 @@
       <tr class="{{ 'asset' if r.v else '' }}{{ ' inactive' if w.inactive }}" {% if r.v %}onclick="toggleDetail('{{ id }}')" title="Show what this wallet holds"{% endif %}>
         <td>{% if r.v %}{{ caret(id) }}{% else %}<span class="caret"></span>{% endif %}{{ w.label or '—' }}
           {% if w.gift %}<span class="chip">Gift recipient</span>{% elif not w.supported %}<span class="chip warn" title="No adapter for this chain: record its events in manual.yaml">Not synced</span>{% elif w.inactive %}<span class="chip" title="Skipped by Re-sync all and follow-up syncs; its stored history is still used. Its own ↻ Re-sync still fetches it.">Inactive</span>{% endif %}
+          {% if r.nfts %}<a class="chip" href="{{ url_for('portfolio', account=r.account or w.key) }}#nfts" onclick="event.stopPropagation()"
+            title="See them on the Portfolio page">🖼 {{ r.nfts }} NFT{{ 's' if r.nfts != 1 }}</a>{% endif %}
           {% if r.subs %}{% set warn = r.sub_open|selectattr('skipped')|list %}
           <button class="chip subs-toggle {{ 'warn' if warn }}" type="button" onclick="event.stopPropagation(); toggleSubs('{{ id }}', this)"
             title="Stake accounts this wallet created or controls (found by its syncs; not in addresses.csv){{ '. ' ~ warn|length ~ ' paused but still open on-chain' if warn }}"><span class="caret">▸</span>{{ r.subs|length }} stake account{{ 's' if r.subs|length != 1 }}{% if r.sub_open %} · {{ r.sub_open|length }} open{% endif %}</button>{% endif %}</td>

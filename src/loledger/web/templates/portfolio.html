@@ -96,8 +96,46 @@
   {% if a.rows|length > 12 and not show_all %}<div class="center"><a class="btn ghost" href="?all=1{{ '&account=' ~ account if account }}">See all {{ a.rows|length }}</a></div>{% endif %}
   <div class="muted small">Live prices fetched {{ a.priced_at.strftime('%H:%M') }} UTC. Assets without a price feed (memecoins, NFTs, airdrop junk) are left out.</div>
 </section>
+{% if nfts or nft_spam %}
+<section class="card" id="nfts">
+  <div class="head-row"><h2>NFTs</h2>
+    <span class="muted small">{{ nfts|length }} held{% if account %} in this account{% endif %}{% if nft_spam %} · {{ nft_spam }} spam NFT{{ 's' if nft_spam != 1 }} not shown (never loaded: they link to scam sites){% endif %}</span></div>
+  {% if nfts %}
+  <div class="nft-grid">
+    {% for n in nfts %}
+    <figure class="nft" data-key="{{ n.key }}" data-meta="{{ url_for('nft_meta', key=n.key) }}">
+      <div class="nft-img"><span class="muted small">Loading…</span></div>
+      <figcaption>
+        <b class="nft-name">{{ n.collection }} #{{ n.token_id if n.token_id|length < 12 else n.token_id[:6] ~ '…' ~ n.token_id[-4:] }}</b>
+        <div class="muted small">{{ n.chain }} · {{ n.wallets|map(attribute=1)|join(', ') }}{% if n.qty != 1 %} · ×{{ n.qty|qty }}{% endif %}</div>
+        <div class="muted small">Received {{ n.acquired }} ({{ n.how|replace('_', ' ') }})</div>
+        <details class="nft-desc" hidden><summary class="small">Description</summary><p class="small"></p></details>
+        <div class="small nft-links"><code class="addr" title="{{ n.contract }}">{{ (n.contract|addr)[:10] }}…</code>
+          <a class="nft-ext" href="#" target="_blank" rel="noopener noreferrer" hidden>View ↗</a></div>
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  <div class="muted small">Metadata and images are fetched once from each NFT's own link (via the chain's RPC and its host,
+    IPFS through ipfs.io) and kept in <code>data/nft_cache/</code>.</div>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}
 {% block scripts %}
+<script>
+document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a time: metadata, then the image
+  const box = fig.querySelector('.nft-img');
+  let m;
+  try { m = await (await fetch(fig.dataset.meta)).json(); } catch (e) { box.innerHTML = '<span class="muted small">Couldn\'t load</span>'; return; }
+  if (m.name) fig.querySelector('.nft-name').textContent = m.name;
+  if (m.description) { const d = fig.querySelector('.nft-desc'); d.hidden = false; d.querySelector('p').textContent = m.description; }
+  if (m.external && /^https?:\/\//.test(m.external)) { const a = fig.querySelector('.nft-ext'); a.href = m.external; a.hidden = false; }
+  box.textContent = '';
+  if (m.image) { const img = new Image(); img.src = m.image; img.alt = m.name || ''; img.loading = 'lazy'; box.appendChild(img); }
+  else { const s = document.createElement('span'); s.className = 'muted small'; s.textContent = m.error ? 'No image: ' + m.error : 'No image'; box.appendChild(s); }
+});
+</script>
 <script>
 const H = {{ history|tojson }};
 lineChart(document.getElementById('hist'), H.map(p => p.t), [

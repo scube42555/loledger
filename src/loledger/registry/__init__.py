@@ -24,10 +24,13 @@ class Registry:
     contracts: dict[str, ContractInfo] = field(default_factory=dict)
     discovered: dict[str, tuple[bool | None, str]] = field(default_factory=dict)  # addr -> (is_contract, name)
     price_aliases: dict[str, str] = field(default_factory=dict)  # token -> fallback price id
+    fake_unless_listed: list[str] = field(default_factory=list)  # symbols spoofed here; real contract not listed
 
     @property
     def canonical_symbols(self) -> set[str]:
-        return {norm_symbol(s) for s in self.tokens.values()}
+        """Symbols whose real contract is known: a token with one of these at another address is a fake copy.
+        `fake_unless_listed` adds well-known symbols whose real contract on this chain isn't listed."""
+        return {norm_symbol(s) for s in self.tokens.values()} | {norm_symbol(s) for s in self.fake_unless_listed}
 
     def contract(self, addr: str) -> ContractInfo | None:
         return self.contracts.get(addr)
@@ -70,6 +73,7 @@ def load_registry(chain_name: str, discovered: dict[str, tuple[bool | None, str]
         return addr.lower() + sep + rest
 
     reg.tokens = {key(a): str(s) for a, s in (raw.get("tokens") or {}).items()}
+    reg.fake_unless_listed = [str(s) for s in raw.get("fake_unless_listed") or []]
     reg.price_aliases = {key(a): str(c) for a, c in (raw.get("price_aliases") or {}).items()}
     reg.contracts = {
         key(a): ContractInfo(name=str(c.get("name", "")), kind=str(c["kind"]), protocol=str(c.get("protocol", "")))

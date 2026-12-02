@@ -9,6 +9,7 @@ tokens:
   "0xae7ab96520de3a18e5e111b5eaab095312d7fe84": stETH
 
 contracts:
+  "0x22c1f6050e56d2876009903609a2cc3fef83b415": {name: POAP, kind: nft_collection, protocol: poap}
   "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": {name: WETH9, kind: wrapper, protocol: weth}
   "0x00000000219ab540356cbb839cbe05303d7705fa": {name: Beacon deposit contract, kind: staking, protocol: eth2-staking}
   "0xae7ab96520de3a18e5e111b5eaab095312d7fe84": {name: Lido stETH, kind: router, protocol: lido}

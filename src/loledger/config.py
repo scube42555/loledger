@@ -50,7 +50,7 @@ class ChainConfig:
     native_symbol: str
     native_decimals: int
     wrapped_native: str | None
-    explorer: str  # "routescan" | "etherscan"
+    explorer: str  # "routescan" | "etherscan" | "rpc_logs" (EVM chains without a usable explorer)
     explorer_rps: float
     rpc_url: str | None
     rpc_rps: float
@@ -77,6 +77,8 @@ class ChainConfig:
             return KOIOS_URL
         if self.explorer in ("mempool", "blockcypher", "kaspa"):
             return self.explorer
+        if self.explorer == "rpc_logs":  # no explorer API: the RPC's eth_getLogs (adapters/evm/logs.py)
+            return self.rpc_url or ""
         raise ConfigError(f"unknown explorer {self.explorer!r} for chain {self.name}")
 
     def explorer_api_key(self) -> str | None:

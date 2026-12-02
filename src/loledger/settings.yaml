@@ -86,6 +86,20 @@ chains:
     explorer_rps: 3
     rpc_url: https://arb1.arbitrum.io/rpc
     rpc_rps: 4
+  Gnosis:
+    kind: evm
+    price_chain: xdai                 # DefiLlama coin prefix
+    native_price_id: "coingecko:xdai"
+    aliases: [gnosis chain, xdai, gno chain]
+    chain_id: 100
+    native_symbol: XDAI
+    native_decimals: 18
+    wrapped_native: "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d"   # WXDAI
+    explorer: rpc_logs           # Etherscan's free tier excludes Gnosis, Routescan doesn't serve it, Blockscout
+    explorer_rps: 3              # redirects to Gnosisscan: token transfers come from the RPC's eth_getLogs
+    rpc_url: https://rpc.gnosischain.com   # allows eth_getLogs over the whole chain (publicnode caps 50k blocks)
+    rpc_batch: 10
+    rpc_rps: 4
   Solana:
     kind: solana
     aliases: [sol]
