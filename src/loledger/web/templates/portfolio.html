@@ -8,10 +8,37 @@
       <div><div class="kpi">{{ a.mv|money(cents=False) }}</div><div class="muted small"><span class="dot mv"></span>Market value</div></div>
       <div><div class="kpi">{{ a.cost|money(cents=False) }}</div><div class="muted small"><span class="dot cost"></span>Cost basis</div></div>
       <div><div class="kpi {{ 'pos' if a.mv >= a.cost else 'neg' }}">{{ (a.mv - a.cost)|money(signed=True, cents=False) }}</div><div class="muted small">Unrealized</div></div>
+      <div title="Crypto income (staking, validator rewards, interest, airdrops…) at its USD value when received, averaged over the 12 complete months {{ income.first }} to {{ income.last }}{{ ' (this account)' if account }}">
+        <div class="kpi">{{ income.avg|money(cents=False) }}</div>
+        <div class="muted small">Avg monthly income <a href="#" onclick="document.getElementById('income').toggleAttribute('hidden'); return false">(12 mo ▾)</a></div></div>
+    </div>
+    <div id="income" class="income-box" hidden>
+      <table class="t compact">
+        <thead><tr><th>Month</th><th class="r">Income</th></tr></thead>
+        <tbody>
+        {% for r in income.months|reverse %}<tr><td>{{ r.month }}</td><td class="r">{{ r.usd|money }}</td></tr>{% endfor %}
+        </tbody>
+        <tfoot>
+          <tr><th>12-month total</th><th class="r">{{ income.total|money }}</th></tr>
+          <tr><th>Monthly average</th><th class="r">{{ income.avg|money }}</th></tr>
+          {% if income.ytd_avg is not none %}<tr><td>{{ income.last[:4] }} average ({{ income.ytd_months }} month{{ 's' if income.ytd_months != 1 }})</td><td class="r">{{ income.ytd_avg|money }}</td></tr>{% endif %}
+          <tr><td class="muted">{{ income.this_month_label }} so far</td><td class="r muted">{{ income.this_month|money }}</td></tr>
+        </tfoot>
+      </table>
+      <div class="muted small">USD value at receipt, as booked for taxes (see the Tax reports page for categories). Updates after each sync.</div>
+    </div>
+    <div class="zoom" id="zoom">
+      {% for k, lab in [('1d','1D'),('1w','1W'),('1m','1M'),('6m','6M'),('1y','1Y'),('all','All')] %}
+      <button type="button" data-r="{{ k }}" class="{{ 'on' if k == 'all' }}">{{ lab }}</button>{% endfor %}
+      <button type="button" data-r="custom">Custom…</button>
+      <span id="custom" hidden>
+        <input type="date" id="from" class="input small"> – <input type="date" id="to" class="input small">
+        <button type="button" class="btn small" id="apply">Show</button></span>
+      <span class="muted small" id="zoom-status"></span>
     </div>
     <div class="chart"><canvas id="hist"></canvas></div>
-    <div class="muted small">Month-end values. Past market value uses the last price seen in your own transactions; today's uses live prices.
-      USD cash on exchanges is in today's totals but not in the chart.</div>
+    <div class="muted small">Past market value uses DefiLlama's price at each point (daily prices are stored locally; else the last price in
+      your own transactions); the last point uses live prices. Holdings are as of each day's end. USD cash on exchanges is in today's totals but not in the chart.</div>
   </section>
   <section class="card">
     <h3>Tax activity</h3>
@@ -139,10 +166,36 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
 });
 </script>
 <script>
-const H = {{ history|tojson }};
-lineChart(document.getElementById('hist'), H.map(p => p.t), [
-  {label: 'Market value', data: H.map(p => p.mv), color: '--c1'},
-  {label: 'Cost basis', data: H.map(p => p.cost), color: '--c2', dash: [5, 4]}]);
+let chart = null, req = 0;
+function stamp(t, span) {
+  const d = new Date(t * 1000), p = n => String(n).padStart(2, '0'), day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return span <= 8 * 86400 ? `${span > 86400 ? day.slice(5) + ' ' : ''}${p(d.getHours())}:${p(d.getMinutes())}` : day;
+}
+async function showRange(q) {
+  const me = ++req, status = document.getElementById('zoom-status');
+  status.textContent = 'Loading prices…';
+  const r = await fetch('{{ url_for("portfolio_history") }}?' + new URLSearchParams(q));
+  if (me !== req) return;  // a newer choice is loading
+  if (!r.ok) { status.textContent = await r.text(); return; }
+  const H = await r.json();
+  status.textContent = H.length ? '' : 'No holdings in that range.';
+  const span = H.length > 1 ? H[H.length - 1].t - H[0].t : 0, labels = H.map(p => stamp(p.t, span));
+  if (chart) chart.destroy();
+  chart = lineChart(document.getElementById('hist'), labels, [
+    {label: 'Market value', data: H.map(p => p.mv), color: '--c1'},
+    {label: 'Cost basis', data: H.map(p => p.cost), color: '--c2', dash: [5, 4]}]);
+}
+document.querySelectorAll('#zoom button[data-r]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#zoom button[data-r]').forEach(x => x.classList.toggle('on', x === b));
+  const custom = b.dataset.r === 'custom';
+  document.getElementById('custom').hidden = !custom;
+  if (!custom) showRange({range: b.dataset.r});
+});
+document.getElementById('apply').onclick = () => {
+  const f = document.getElementById('from').value, t = document.getElementById('to').value;
+  if (f) showRange({from: f, to: t});
+};
+showRange({range: 'all'});
 document.querySelectorAll('canvas.spark').forEach(c => {
   const v = JSON.parse(c.dataset.v); if (v.length < 2) return;
   const x = c.getContext('2d'), w = c.width, h = c.height, lo = Math.min(...v), hi = Math.max(...v);

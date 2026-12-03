@@ -178,7 +178,9 @@ loledger serve                       # http://127.0.0.1:8765/ (local only)
 
 The web app has four pages:
 - **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account, and the NFTs
-  you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded.
+  you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded. The value chart zooms to 1D, 1W, 1M,
+  6M, 1Y, all time or a custom range (daily prices are kept in `data/price_history.sqlite`, so each day is fetched
+  once). "Avg monthly income" is the last 12 complete months' crypto income (USD at receipt); click it for each month.
 - **Accounts:** wallets grouped by chain, with value per wallet. You can add a wallet (it is appended to
   `addresses.csv`), re-sync one wallet, or re-sync everything. A sync runs the same `loledger` commands as
   above and shows their output live (every line; "open full log" shows it as text, and the last sync's log is

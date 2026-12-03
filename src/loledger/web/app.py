@@ -8,6 +8,7 @@ and manual.yaml; the only outbound calls are DefiLlama price lookups and, once p
 from __future__ import annotations
 
 import re
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -98,8 +99,28 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                         "deducted": s["deducted"], "carry_out": sum(s["carry_out"])})
         held, n_spam = nft.held(root / "classified.csv", data.settings, account)
         return render_template("portfolio.html", a=a, account=account, accounts=data.accounts(), tax=tax,
-                               history=data.history(), show_all=request.args.get("all") == "1",
-                               nfts=held, nft_spam=n_spam)
+                               show_all=request.args.get("all") == "1", nfts=held, nft_spam=n_spam,
+                               income=data.income_stats(account))
+
+    RANGES = {"1d": 86400, "1w": 7 * 86400, "1m": 30 * 86400, "6m": 182 * 86400, "1y": 365 * 86400}
+
+    @app.get("/portfolio/history")
+    def portfolio_history() -> Response:
+        """Market value and cost basis over a range: ?range=1d|1w|1m|6m|1y|all, or ?from=YYYY-MM-DD&to=YYYY-MM-DD."""
+        now = int(time.time())
+        rng = request.args.get("range", "all")
+        try:
+            if request.args.get("from"):
+                start = int(datetime.fromisoformat(request.args["from"]).replace(tzinfo=UTC).timestamp())
+                to = request.args.get("to") or ""
+                end = int(datetime.fromisoformat(to).replace(tzinfo=UTC).timestamp()) + 86399 if to else now + 1
+            else:
+                start, end = (now - RANGES[rng] if rng in RANGES else 0), now + 1
+        except ValueError:
+            abort(400, "dates must be YYYY-MM-DD")
+        if end <= start:
+            abort(400, "the range ends before it starts")
+        return jsonify(data.value_series(start, end))
 
     def _nft(key: str) -> nft.Nft:
         if not nft.safe_key(key):

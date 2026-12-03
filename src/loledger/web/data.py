@@ -19,8 +19,10 @@ from ..costbasis import FIAT, Disposal, Engine, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
 from ..taxforms import EXPORTS, Profile, TaxYear, build_year, carryover_out, year_notes
+from .pricehist import PriceHistory
 
 D0 = Decimal(0)
+DAILY_FROM = 20 * 86400  # chart ranges longer than this use stored daily prices; shorter ones hourly (live)
 PARKED = ("escrow:", "staked:", "deposit:", "xp-chain:", "vault:", "offlist:")
 INCOME_CATEGORY = {
     "airdrop": "Airdrop", "unsolicited_dust": "Airdrop", "promotional_gift": "Airdrop",
@@ -99,6 +101,8 @@ class AppData:
         self.lock = threading.Lock()
         self.settings = load_settings(None)
         self._prices: Prices | None = None
+        self.price_history = PriceHistory(root)
+        self._hist_cache: dict[tuple[Any, ...], tuple[float, dict[str, list[tuple[int, float]]]]] = {}
         self.proceeds_choice = ""  # set on the tax page; overrides tax_profile.yaml until the server stops
         self.refresh()
 
@@ -119,6 +123,14 @@ class AppData:
             self._unpaired: dict[str, list[Any]] | None = None
             self._read_classified(classified)
             self._labels = self._read_labels()
+        threading.Thread(target=self._warm_all_time, daemon=True).start()
+
+    def _warm_all_time(self) -> None:
+        """Fetch the all-time chart's price history in the background (the slowest range, ~10 s)."""
+        try:
+            self.value_series(0, int(time.time()) + 1)
+        except Exception:
+            pass
 
     def _read_labels(self) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -403,19 +415,128 @@ class AppData:
         return {"rows": rows, "mv": total_mv, "cost": sum((r["cost"] for r in rows), D0),
                 "priced_at": datetime.fromtimestamp(px.fetched, UTC)}
 
-    def history(self) -> list[dict[str, Any]]:
+    # -- value over a chosen range (Portfolio chart zoom) ------------------------------------------
+    def value_series(self, start: int, end: int, points: int = 90) -> list[dict[str, Any]]:
+        """Market value and cost basis at `points` evenly spaced times in [start, end] (unix seconds), plus "now" when
+        end is in the future. Holdings: the engine's end-of-day snapshots. Prices: DefiLlama's history at those
+        times, else the last price seen in the user's own transactions; "now" uses live prices."""
+        now = int(time.time())
+        first = min(self.res.daily) if self.res.daily else ""
+        if first:
+            start = max(start, int(datetime.fromisoformat(first).replace(tzinfo=UTC).timestamp()))
+        end = min(end, now)
+        if end <= start:
+            return []
+        unit = 86400 if end - start > DAILY_FROM else 3600  # whole days (stored daily prices) or hours
+        step = max(1, -(-(end - start) // ((max(2, points) - 1) * unit))) * unit
+        times = list(range(start, end + 1, step))
+        days = sorted(self.res.daily)
+        held = []
+        for t in times:
+            i = bisect.bisect_right(days, datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d")) - 1
+            held.append(self.res.daily[days[i]] if i >= 0 else {})
+        # price history only for what is worth asking for: over $1 and 0.1% of the total at some point (own prices)
+        peak: dict[str, Decimal] = defaultdict(Decimal)
+        top = D0
+        for t, h in zip(times, held):
+            tot = D0
+            for f, (q, _c) in h.items():
+                p0 = self.price_at(f, t) if q > 0 and f not in FIAT else None
+                if p0 is not None:
+                    peak[f] = max(peak[f], q * p0)
+                    tot += q * p0
+            top = max(top, tot)
+        fams = sorted(f for f, v in peak.items() if v > 1 and v >= top / 1000)
+        if end - start > DAILY_FROM:  # daily prices, stored for good (data/price_history.sqlite)
+            need: dict[str, int] = {}
+            for t, h in zip(times, held):
+                for f in fams:
+                    if f in self.price_ids and h.get(f, (D0, D0))[0] > 0:
+                        need.setdefault(self.price_ids[f], t)
+            stored = self.price_history.daily(need, now - 86400)
+            hist = {f: stored.get(self.price_ids[f], []) for f in fams if f in self.price_ids}
+        else:  # hourly, for short ranges: fetched, kept in memory a few minutes
+            hist = self._price_history(fams, times[0], step, len(times))
         out = []
-        for month in sorted(self.res.monthly):
-            y, m = map(int, month.split("-"))
-            end = int(datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=UTC).timestamp()) - 1
-            cost = mv = D0
-            for fam, (q, c) in self.res.monthly[month].items():
+        for t, h in zip(times, held):
+            mv = cost = D0
+            for f, (q, c) in h.items():
+                if f in FIAT:
+                    continue
                 cost += c
-                p = self.price_at(fam, end)
+                tl = hist.get(f)
+                p = None
+                if tl:
+                    j = bisect.bisect_right(tl, (t + min(step, 86400) // 2, float("inf"))) - 1
+                    p = Decimal(str(tl[j][1])) if j >= 0 else None
+                if p is None:
+                    p = self.price_at(f, t)
                 if p is not None:
                     mv += q * p
-            out.append({"t": month, "cost": float(cost), "mv": float(mv)})
+            out.append({"t": t, "mv": float(mv), "cost": float(cost)})
+        if end >= now - 60 and self.res.daily:  # today, at live prices
+            cur = self.res.daily[days[-1]]
+            live = self.prices([f for f, (q, _c) in cur.items() if q > 0 and f not in FIAT])
+            mv = sum((q * live.usd[f] for f, (q, _c) in cur.items() if f in live.usd and f not in FIAT), D0)
+            cost = sum((c for f, (_q, c) in cur.items() if f not in FIAT), D0)
+            out.append({"t": now, "mv": float(mv), "cost": float(cost)})
         return out
+
+    def _price_history(self, fams: list[str], start: int, step: int, n: int) -> dict[str, list[tuple[int, float]]]:
+        """fam -> [(ts, usd)] from DefiLlama's /chart (at most 500 points per request); cached per query."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        ids = {f: self.price_ids[f] for f in fams if f in self.price_ids}
+        key = (start // step, step, n, tuple(sorted(set(ids.values()))))
+        ttl = 300 if step < 86400 else 3600
+        hit = self._hist_cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        rev: dict[str, list[str]] = defaultdict(list)
+        for f, i in ids.items():
+            rev[i].append(f)
+        keys = sorted(rev)
+        per = max(1, 500 // n)
+        http = HttpClient(8)
+
+        def get(chunk: list[str]) -> dict[str, Any]:
+            try:
+                body = http.request_json("GET", "https://coins.llama.fi/chart/" + ",".join(chunk), params={
+                    "start": start, "span": n, "period": f"{step // 3600}h", "searchWidth": f"{max(step // 3600, 6)}h"})
+                return dict((body or {}).get("coins", {}))
+            except Exception:  # offline or refused: the user's own prices are the fallback
+                return {}
+
+        out: dict[str, list[tuple[int, float]]] = {}
+        with ThreadPoolExecutor(8) as pool:
+            for coins in pool.map(get, [keys[k:k + per] for k in range(0, len(keys), per)]):
+                for cid, v in coins.items():
+                    pts = sorted((int(p["timestamp"]), float(p["price"])) for p in v.get("prices", []))
+                    for f in rev.get(cid, []):
+                        out[f] = pts
+        self._hist_cache[key] = (time.time(), out)
+        return out
+
+    # -- income ------------------------------------------------------------------------------------
+    def income_stats(self, account: str = "", today: datetime | None = None) -> dict[str, Any]:
+        """Crypto income (USD at receipt) by calendar month: the average of the last 12 complete months, this year's
+        complete months, and the month so far. account: one engine account, or all."""
+        today = today or datetime.now(UTC)
+        by_month: dict[str, Decimal] = defaultdict(Decimal)
+        for x in self.res.income:
+            if not account or x.acct == account:
+                by_month[datetime.fromtimestamp(x.ts, UTC).strftime("%Y-%m")] += x.usd
+        y, m = today.year, today.month
+        months = []  # last 12 complete months, oldest first
+        for k in range(12, 0, -1):
+            yy, mm = (y * 12 + m - 1 - k) // 12, (y * 12 + m - 1 - k) % 12 + 1
+            months.append(f"{yy:04d}-{mm:02d}")
+        rows: list[dict[str, Any]] = [{"month": mo, "usd": by_month.get(mo, D0)} for mo in months]
+        total = sum((by_month.get(mo, D0) for mo in months), D0)
+        ytd = [by_month.get(mo, D0) for mo in months if mo.startswith(f"{y:04d}-")]
+        return {"avg": total / 12, "total": total, "months": rows, "first": months[0], "last": months[-1],
+                "ytd_avg": sum(ytd, D0) / len(ytd) if ytd else None, "ytd_months": len(ytd),
+                "this_month": by_month.get(today.strftime("%Y-%m"), D0), "this_month_label": today.strftime("%Y-%m")}
 
     # -- tax years --------------------------------------------------------------------------------
     def years(self) -> list[int]:

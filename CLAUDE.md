@@ -35,6 +35,8 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    `store.py`), so re-runs make no network calls. `--refresh` re-fetches only the newest page.
    - **EVM:** Routescan/Etherscan account lists plus an RPC receipt per tx. A full page is cut before its last
      block, so no rows are lost or duplicated even though the explorer gives no log index.
+     RPC calls (`RpcClient`) go to `rpc_url`, then each `rpc_fallback` node for the keys still unanswered (null =
+     pruned, or an error); a node that stays rate-limited/unreachable is dropped for the rest of the run.
      Chains with no usable free explorer (Gnosis) use `explorer: rpc_logs` (`adapters/evm/logs.py`): the token
      transfers come from the RPC's own eth_getLogs (Transfer / TransferSingle / TransferBatch to or from the wallet),
      shaped as tokentx / tokennfttx / token1155tx rows and cached with the block read through (refresh reads only
@@ -139,6 +141,11 @@ After classification:
     classified.csv legs, spam only counted). Each card's metadata and image are fetched on demand from the token's
     tokenURI / uri (chain RPC; ipfs:// via ipfs.io), cached in `data/nft_cache/` (network errors aren't cached), and
     served by `/nfts/<key>/image` with a sandbox CSP. Spam NFTs are never fetched (their links are scam sites).
+    The value chart (`/portfolio/history?range=1d|1w|1m|6m|1y|all` or `from`/`to`, `AppData.value_series`): holdings
+    from the engine's end-of-day snapshots (`Result.daily`), ~90 points. Ranges over 20 days use daily DefiLlama prices
+    stored for good in `data/price_history.sqlite` (`web/pricehist.py`: per-coin coverage, only new days fetched; own
+    file so a running sync's write lock never blocks it); shorter ones fetch hourly prices (5-minute memory cache).
+    The last point uses live prices. "Avg monthly income" = `AppData.income_stats` (last 12 complete months).
     Cards link to the token on the chain's explorer (`explorer_web`/nft/<contract>/<id>); the metadata's own link
     shows only when not on a retired site (`nfts.DEAD_HOSTS`: POAP's token pages now redirect to poap.xyz).
   - **Accounts:** `/accounts`, backed by `web/accounts.py`. Wallets are grouped by chain (largest balance first) and read straight

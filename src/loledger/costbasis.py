@@ -375,6 +375,7 @@ class Result:
     holdings: dict[tuple[str, str], list[Lot]] = field(default_factory=dict)
     year_end: dict[int, dict[tuple[str, str], list[Lot]]] = field(default_factory=dict)  # holdings at Dec 31
     monthly: dict[str, dict[str, tuple[Decimal, Decimal]]] = field(default_factory=dict)  # "YYYY-MM" -> fam -> (qty, cost)
+    daily: dict[str, dict[str, tuple[Decimal, Decimal]]] = field(default_factory=dict)  # "YYYY-MM-DD" -> same, end of each day with activity
     written_off: list[tuple[int, str, str, Decimal, Decimal]] = field(default_factory=list)  # closed accounts, no deduction
     methods: tuple[str, str] = ("hifo", "hifo")
 
@@ -546,16 +547,18 @@ class Engine:
         paired = {id(x) for p in pairs for x in p}
         transit_by_fam: dict[str, deque[Lot]] = defaultdict(deque)
         year = None
-        month = ""
+        month = day = ""
         for ts, _p, _i, what, obj in sched:
             dt = datetime.fromtimestamp(ts, UTC)
-            y, mo = dt.year, dt.strftime("%Y-%m")
+            y, mo, dy = dt.year, dt.strftime("%Y-%m"), dt.strftime("%Y-%m-%d")
             self._maybe_switch(ts)  # first, so the 2024 year-end shows the basis allocated at 2025-01-01
             if year is not None and y != year:
                 self._snapshot(year)
+            if day and dy != day:
+                self.res.daily[day] = self._totals()
             if month and mo != month:
-                self._month(month)
-            year, month = y, mo
+                self.res.monthly[month] = self.res.daily[day]
+            year, month, day = y, mo, dy
             if what == "close":
                 self._close(ts, str(obj))
             elif what == "pair":
@@ -573,7 +576,7 @@ class Engine:
         self.res.holdings = {k: list(v) for k, v in self.wallets.p.items() if v}
         if year is not None:
             self._snapshot(year)
-            self._month(month)
+            self.res.daily[day] = self.res.monthly[month] = self._totals()
         for d in self.res.disposals:
             if d.lot.flag == "missing_basis" and d.proceeds >= Decimal("0.01"):
                 self.res.flags.append(Flag(d.ts, d.acct, d.fam, d.lot.qty, d.proceeds,
@@ -584,8 +587,8 @@ class Engine:
         """Holdings (copies of the lots) as of the end of `year`."""
         self.res.year_end[year] = {k: [replace(x) for x in v if x.qty > 0] for k, v in self.wallets.p.items() if v}
 
-    def _month(self, month: str) -> None:
-        """Quantity and cost basis per asset family (all accounts) at the end of `month`."""
+    def _totals(self) -> dict[str, tuple[Decimal, Decimal]]:
+        """Quantity and cost basis per asset family (all accounts), now."""
         agg: dict[str, list[Decimal]] = defaultdict(lambda: [D0, D0])
         for (_acct, fam), lots in self.wallets.p.items():
             if "@" in fam:
@@ -594,7 +597,7 @@ class Engine:
                 a = agg[fam]
                 a[0] += lot.qty
                 a[1] += lot.cost
-        self.res.monthly[month] = {f: (v[0], v[1]) for f, v in agg.items()}
+        return {f: (v[0], v[1]) for f, v in agg.items()}
 
     def _pair(self, o: Leg, i: Leg) -> None:
         q_out, q_in = -o.amount, i.amount
