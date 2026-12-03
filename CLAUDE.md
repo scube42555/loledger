@@ -94,7 +94,16 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    - **EVM** (`evm_orders.py`): KyberSwap by order hash, Gelato through the per-order vault.
    - **Cardano** (`cardano_orders.py`, `cardano_datums.py`): linked exactly by which tx spends the order
      UTxO. Datums are decoded for MuesliSwap, Minswap V1/V2, Spectrum and VyFi.
-   - **Sui** (`sui_orders.py`): DeepTrade / DeepBook v3.
+   - **Sui** (`sui_orders.py`): DeepTrade limit orders (escrow per order id; settled by the owner's/keeper's cancel,
+     a keeper's flash-loan fill, or a later claim of a partial fill's target). DeepBook v3 balance managers
+     (`adapters/sui/deepbook.py`) are accounts of their own (`Sui|<bm>`, labelled "DeepBook account · <wallet>"):
+     coins the wallet moves in/out (BalanceEvent) are transfers between own accounts (`to_/from_balance_manager`,
+     the BM side `balance_manager`; a DeepTrade front-end charge beyond the deposit is a `dex_fee`), and every fill is
+     a SWAP/`deepbook_fill` inside the BM. Maker fills happen in other traders' txs: they are found from the versions of
+     the BM's account record in each pool (each version is written by the tx that changed it), whose OrderFilled events
+     are cached per digest. The sync also saves the BM's live state (open orders, filled-but-unwithdrawn, idle coins)
+     in the store and `data/deepbook_state.json` (shown on the Accounts page). A withdrawal out of a BM is scheduled after
+     that second's fills (`Engine.run`), so a deposit/fill/withdraw in one tx books in that order.
    - **Exchanges** (`exchanges.py`): exchange deposits and withdrawals are linked to wallet txs by tx hash,
      falling back to amount/time/deposit address.
 5. **Prices** (`prices.py`, `enrich.py`): DefiLlama, cached per coin per hour. The fallbacks are
@@ -189,6 +198,10 @@ After classification:
     After every sync job, `accounts.paused_hits` lists the job's new transfers whose other side is a paused account
     (inactive wallet, paused stake account; exchange withdrawals by `withdrawal_address`), except accounts synced in
     that job. They go to `data/sync_alerts.json` and stay on the Accounts page until dismissed (`/accounts/alerts/dismiss`).
+    A wallet's expanded row also lists what it has locked in DeFi (`AppData.locked`): every parked engine account
+    (`costbasis.PARKED`: open orders, stake, vaults, off-list chains) still holding coins, under the account that moved
+    the most into it (`Result.parked_from` / `parked_since`, recorded by `Engine.move`), with the order's protocol and
+    terms from its ORDER_PLACED rows. Its value is added under the wallet's own ("+ $x locked in DeFi") and to the totals.
     Gift recipients (addresses.csv "Gift" labels) have their own section, not the chain groups, one entry per person
     (the label minus the word "Gift", so "Aydin Gift" on three chains is one entry), sub-grouped by chain, then each gift sent there
     (`AppData.gifts_by_recipient`, `Result.gifts` matched to the gift_sent leg's counterparty), FMV at the gift and

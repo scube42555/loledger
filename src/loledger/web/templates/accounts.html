@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Accounts{% endblock %}
 {% block body %}
-{% macro detail(id, assets, n) %}
+{% macro detail(id, assets, n, locked=[]) %}
       <tr class="holders" id="d-{{ id }}" hidden><td colspan="{{ n }}">
         {% if assets %}
         <table class="t compact inner">
@@ -18,7 +18,34 @@
         </table>
         {% set nd = assets|selectattr('dust')|list|length %}
         {% if nd %}<p class="muted small" title="{{ assets|selectattr('dust')|map(attribute='symbol')|join(', ') }}">+ {{ nd }} dust balance{{ 's' if nd != 1 }} under $0.01 ({{ assets|selectattr('dust')|map(attribute='symbol')|join(', ') }})</p>{% endif %}
-        {% else %}<p class="muted small">Nothing held here right now.</p>{% endif %}
+        {% elif not locked %}<p class="muted small">Nothing held here right now.</p>{% endif %}
+        {% if locked %}
+        <h4 class="locked-head">🔒 Locked in DeFi <span class="muted small">(open orders, stake, vaults funded from here; not in the balance above)</span></h4>
+        <table class="t compact inner">
+          <thead><tr><th>Where</th><th>Since</th><th>Holds</th><th class="r">Cost basis</th><th class="r">Value</th></tr></thead>
+          <tbody>
+          {% for x in locked %}
+            <tr><td>{{ x.what }}{% if x.ref %} <code class="small" title="{{ x.ref }}">{{ x.ref[:10] }}{{ '…' if x.ref|length > 10 }}</code>{% endif %}
+                {% if x.terms %}<div class="muted small">{{ x.terms }}</div>{% endif %}
+                {% if x.also %}<div class="muted small">also funded from {{ x.also|join(', ') }}</div>{% endif %}
+                {% if x.deepbook %}{% set db = x.deepbook %}
+                <ul class="db small">
+                  {% for o in db.orders %}<li>Open order: {{ o.side|lower }} {{ o.left|qty }} {{ o.base }} @ {{ o.price|qty }} {{ o.quote }}
+                    {% if o.left|float < o.qty|float %}<span class="muted">({{ o.qty|qty }} placed)</span>{% endif %}
+                    · locks {{ o.locked[0]|qty }} {{ o.locked[1] }}{% if o.since %} <span class="muted">· placed {{ o.since|int|datefmt }}</span>{% endif %}</li>{% endfor %}
+                  {% for v, sym, pool in db.settled %}<li>Filled, not yet withdrawn: {{ v|qty }} {{ sym }} <span class="muted">({{ pool }} pool)</span></li>{% endfor %}
+                  {% for v, sym in db.idle %}<li>Idle in the account: {{ v|qty }} {{ sym }}</li>{% endfor %}
+                </ul>
+                <div class="muted small">Read from the chain at the last sync ({{ x.checked }}). Fills here happen in other traders' transactions
+                  and are booked from the account's history.</div>{% endif %}</td>
+              <td class="nowrap">{{ x.since }}</td>
+              <td>{% for a in x.assets %}<div>{{ a.qty|qty }} {{ a.symbol }}</div>{% endfor %}</td>
+              <td class="r">{{ x.cost|money }}</td><td class="r">{{ x.mv|money }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <p class="muted small">As booked from the synced history: an order filled, cancelled or expired since the last sync still shows here until the wallet is re-synced.</p>
+        {% endif %}
       </td></tr>
 {% endmacro %}
 {% macro wallet_row(r, id) %}{% set w = r.w %}
@@ -34,7 +61,7 @@
           <button class="copy" type="button" data-addr="{{ w.address }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></td>
         {% if r.v %}
           <td class="r">{{ r.v.assets }}</td><td class="r">{{ r.v.cost|money(cents=False) }}</td>
-          <td class="r">{% if r.account %}<a href="{{ url_for('portfolio', account=r.account) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ r.v.mv|money(cents=False) }}</a>{% else %}{{ r.v.mv|money(cents=False) }}{% endif %}{% if r.sub_mv >= 0.005 %}<div class="muted small" title="Held in its stake accounts (not included above)">+ {{ r.sub_mv|money }} staked</div>{% endif %}</td>
+          <td class="r">{% if r.account %}<a href="{{ url_for('portfolio', account=r.account) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ r.v.mv|money(cents=False) }}</a>{% else %}{{ r.v.mv|money(cents=False) }}{% endif %}{% set st = r.sub_mv - r.locked_mv %}{% if st >= 0.005 %}<div class="muted small" title="Held in its stake accounts (not included above)">+ {{ st|money }} staked</div>{% endif %}{% if r.locked_mv >= 0.005 %}<div class="muted small" title="In open orders, stake or vaults it funded (not included above): expand the row">+ {{ r.locked_mv|money }} locked in DeFi</div>{% endif %}</td>
         {% elif r.dup %}<td class="r muted small" colspan="3">same wallet as above</td>
         {% else %}<td class="r muted">—</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
         <td class="r">{% if w.supported and not w.gift %}
@@ -49,7 +76,7 @@
               title="{{ 'Mark active: include it in Re-sync all again' if w.inactive else 'Mark inactive: skip it in Re-sync all and follow-up syncs (its history is kept; ↻ Re-sync still fetches it)' }}">{{ '▶' if w.inactive else '⏸' }}</button>
           </form>{% endif %}</td>
       </tr>
-      {% if r.v %}{{ detail(id, r.assets, 6) }}{% endif %}
+      {% if r.v %}{{ detail(id, r.assets, 6, r.locked) }}{% endif %}
       {% for x in r.subs %}{% set sa = x.s %}{% set sid = id ~ '-s' ~ loop.index %}
       <tr class="subrow{{ ' asset' if x.assets }}{{ ' inactive' if x.skipped and not sa.closed }}" data-parent="{{ id }}" hidden
         {% if x.assets %}onclick="toggleDetail('{{ sid }}')" title="Show what this stake account holds"{% endif %}>
@@ -166,7 +193,7 @@
             <button class="btn ghost small" {{ 'disabled' if job and job.running }}
               title="{{ 'Fetch new activity from the API, then re-classify' if 'API' in e.source else 'Re-read ' ~ e.source ~ ' (download newer exports there first), then re-classify' }}">↻ Re-sync</button>
           </form>{% endif %}</td></tr>
-      {{ detail(id, e.assets, 6) }}
+      {{ detail(id, e.assets, 6, e.locked) }}
     {% endfor %}
     </tbody>
   </table>

@@ -161,3 +161,25 @@ def test_gift_with_unknown_history_still_uses_fmv() -> None:
         "2026-06-15", "W", "1", "64000")
     (d,) = Engine(gifts=[{"txs": ["other"], "inherited": "2024-03-15", "basis_per_unit": "1"}]).run(legs).disposals
     assert (d.lot.cost, d.term) == (D(60000), "short")
+
+
+def test_deepbook_deposit_fill_and_withdraw_in_one_tx() -> None:
+    """Wallet -> its balance manager, a fill inside it, proceeds back, all in one tx (same second): the moves are
+    untaxed, the fill is the one sale, and the withdrawal runs after the fill even though its legs come first."""
+    t = "2026-03-01T10:00:00"
+    legs = buy("2026-02-01T00:00:00", "W", "10", "10")
+    for lg in legs:
+        lg.fam = lg.fam if lg.fam == "usd" else "sui"
+    legs += [leg(t, "W", "sui", "-10", "20", "TRANSFER", "to_balance_manager", tx="t"),
+             leg(t, "W", "usdc", "20", "20", "TRANSFER", "from_balance_manager", tx="t"),
+             leg(t, "BM", "sui", "10", "20", "TRANSFER", "balance_manager", tx="t"),
+             leg(t, "BM", "sui", "-10", "20", "SWAP", "deepbook_fill", tx="t", role="out"),
+             leg(t, "BM", "usdc", "20", "20", "SWAP", "deepbook_fill", tx="t", role="in"),
+             leg(t, "BM", "usdc", "-20", "20", "TRANSFER", "balance_manager", tx="t")]
+    res = Engine().run(legs)
+    [d] = [x for x in res.disposals if x.fam == "sui"]
+    assert (d.acct, d.lot.qty, d.proceeds, d.lot.cost) == ("BM", D(10), D(20), D(10))
+    held = {k: sum((lot.qty for lot in v), D(0)) for k, v in res.holdings.items()}
+    assert held.get(("W", "usdc")) == D(20) and not held.get(("BM", "usdc")) and not held.get(("BM", "sui"))
+    assert [(lot.cost, lot.flag) for lot in res.holdings[("W", "usdc")]] == [(D(20), "")]  # not a missing-basis lot
+    assert not res.flags

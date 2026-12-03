@@ -23,7 +23,8 @@ from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
 from . import nfts as nft
 from . import transactions as txn
-from .data import CATEGORIES, PARKED, AppData, account_label
+from ..costbasis import PARKED
+from .data import CATEGORIES, AppData, account_label
 
 TAX_YEAR_COOKIE = "tax_year"  # last tax report viewed: the "Tax reports" menu opens it
 
@@ -65,7 +66,8 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
     data = AppData(root, pre, post)
     syncer = acc.Syncer(root, data.refresh, data.settings, lambda: data.profile.closed_accounts)
-    app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address)
+    app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address,
+                                 datefmt=lambda ts: datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d"))
     logos = {f.stem for f in (Path(__file__).parent / "static" / "chains").glob("*.webp")}
 
     def chain_logo(chain: str) -> str:
@@ -159,6 +161,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     def accounts(error: str = "", form: dict[str, str] | None = None) -> str:
         values = data.account_values()
         held = data.account_assets()
+        locked = data.locked()  # open orders, stake, vaults: under the account that funded them
         wallets = acc.read_wallets(root, data.settings)
         nft_count: dict[str, int] = {}  # engine account -> NFTs held (spam left out)
         for held_nft in nft.held(root / "classified.csv", data.settings)[0]:
@@ -195,6 +198,10 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                         # still synced while the account itself or any of its wallets is active
                         "skipped": sa.paused or not any(not by_addr[p].inactive for p in sa.parents if p in by_addr)})
                 r["sub_mv"] = sum((x["v"]["mv"] for x in r["subs"] if x["v"] and x["counted"]), Decimal(0))
+                r["locked"] = [] if r["dup"] else [x for k in data.wallet_accounts(r["w"].chain, r["w"].address,
+                                                                                   r["w"].label) for x in locked.get(k, [])]
+                r["sub_mv"] += sum((x["mv"] for x in r["locked"]), Decimal(0))
+                r["locked_mv"] = sum((x["mv"] for x in r["locked"]), Decimal(0))
                 r["sub_open"] = [x for x in r["subs"] if x["s"].known and not x["s"].closed]
         for rs in groups.values():  # largest balance first; gift / unsupported / duplicate rows ("—") last
             rs.sort(key=lambda r: (r["v"] is None, r["w"].gift, -((r["v"]["mv"] if r["v"] else 0) + r["sub_mv"]),
@@ -214,6 +221,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
 
         closed = data.profile.closed_accounts
         ex: list[dict[str, Any]] = sorted(({"name": e, "v": values.get(e), "assets": held.get(e, []),
+                                            "locked": locked.get(e, []),
                                             "source": ex_source(e), "last": data.last_activity.get(e),
                                             "closed": str((closed[e].get("date") if isinstance(closed[e], dict)
                                                            else closed[e]) if e in closed else "")}

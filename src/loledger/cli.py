@@ -413,6 +413,7 @@ def _fetch_algorand(args: argparse.Namespace, chain: Any, ws: list[WalletSpec], 
 
 
 def _fetch_sui(args: argparse.Namespace, chain: Any, ws: list[WalletSpec], store: Store) -> None:
+    from .adapters.sui import deepbook
     from .adapters.sui.fetch import SuiClient
     from .adapters.sui.normalize import normalize as normalize_sui
 
@@ -428,6 +429,16 @@ def _fetch_sui(args: argparse.Namespace, chain: Any, ws: list[WalletSpec], store
         store.replace_wallet_movements(chain.name, w.address, moves)
         store.upsert_txs(txs.values())
         _print_wallet_summary(w, {"txs": hist}, moves, txs)
+        try:  # its DeepBook balance managers: accounts of their own (maker fills come from others' txs)
+            st = deepbook.DeepBookFetcher(client, store, args.refresh).state(w.address, hist)
+        except Exception as e:  # keep the last saved state
+            log.error("  %s %s: DeepBook state not refreshed (%s: %s)", chain.name, w.address, type(e).__name__, str(e)[:160])
+            st = deepbook.load_state(store, w.address)
+        deepbook.save_for_web(Path("data"), w.address, st)
+        bm_moves, fill_txs = deepbook.bm_movements(chain, w.address, hist, st, client.coin_metadata)
+        for bm, ms in bm_moves.items():
+            store.replace_wallet_movements(chain.name, bm, ms)
+        store.upsert_txs(fill_txs.values())
 
 
 def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store, paused: set[str] | None = None) -> None:
@@ -1184,14 +1195,18 @@ def cmd_run(args: argparse.Namespace, settings: Settings, store: Store) -> int:
         names.update({a: n for a, (_, n) in info.items() if n})
     sui_ws = [w for w in wallets if w.chain.kind == "sui"]
     if sui_ws:
-        from .decode.sui_orders import classify_sui_wallet
+        from .adapters.sui import deepbook
+        from .decode.sui_orders import classify_balance_manager, classify_sui_wallet
 
         sui_chain = sui_ws[0].chain
         sctx = RuleContext(chain=sui_chain, wallets=wallet_set, registry=load_registry(sui_chain.name,
                                                                                          store.get_address_info(sui_chain.name)))
         stxs = store.load_txs(sui_chain.name)
         for w in sui_ws:
-            rows.extend(classify_sui_wallet(w.address, store.load_movements(sui_chain.name, w.address), stxs, sctx))
+            bms = set(deepbook.load_state(store, w.address).get("bms") or {})
+            rows.extend(classify_sui_wallet(w.address, store.load_movements(sui_chain.name, w.address), stxs, sctx, bms))
+            for bm in sorted(bms):  # each DeepBook balance manager it owns: an account of its own
+                rows.extend(classify_balance_manager(bm, w.address, store.load_movements(sui_chain.name, bm), stxs))
     cardano_ws = [w for w in wallets if w.chain.kind == "cardano"]
     if cardano_ws:
         crows, unknown_scripts = _classify_cardano(cardano_ws, store)

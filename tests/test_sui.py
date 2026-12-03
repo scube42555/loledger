@@ -70,3 +70,53 @@ def test_deeptrade_order_placed_then_filled_by_keeper() -> None:
 def test_registry_keeps_move_type_case() -> None:
     reg = load_registry("Sui")
     assert ETH in reg.tokens and reg.tokens[ETH] == "ETH"
+
+
+def test_deeptrade_keeper_flash_loan_fill_settles_the_order() -> None:
+    """A keeper fill by flash loan (no cancel event): the target the owner gets is the order's fill."""
+    oid = "0xdef"
+    place = tx("p1", "2025-04-22T22:32:00Z", W, [(W, ETH, -100_000_000)], calls=[f"{LO}::limit_order::place_limit_order"],
+               events=[{"type": f"{LO}::limit_order::OrderPlacedEvent",
+                        "json": {"order_id": oid, "owner": W, "pay_coin": ETH[2:], "target_coin": SUI_TYPE[2:],
+                                 "total_pay_amount": "100000000", "rate": "1", "expire_ts": "0"}}])
+    fill = tx("f1", "2025-04-22T22:45:00Z", KEEPER, [(W, SUI_TYPE, 5_000_000_000)], calls=[f"{LO}::limit_order::flash_loan"],
+              events=[{"type": f"{LO}::limit_order::FlashLoanEvent",
+                       "json": {"order_id": oid, "amount": "100000000", "remaining_amount": "0", "owner": W}}])
+    moves, txs = normalize(SUI, W, [place, fill], meta)
+    rows = classify_sui_wallet(W, moves, txs, RuleContext(chain=SUI, wallets={W}, registry=load_registry("Sui")))
+    [got] = [r for r in rows if r.tx.tx_hash == "f1"]
+    assert (got.classification, got.order_id, got.linked_tx_hash) == (Cls.ORDER_FILLED, f"deeptrade:{oid}", "p1")
+    assert [r.subtype for r in rows if r.tx.tx_hash == "p1" and r.leg_role == "order"] == ["deeptrade_limit:filled"]
+
+
+USDC = "0x" + "db" * 32 + "::usdc::USDC"
+BM = "0x" + "b1" * 32
+POOL = "0x" + "e0" * 32
+
+
+def test_deepbook_balance_manager_is_an_account_of_its_own() -> None:
+    """Coins into the wallet's own balance manager are a transfer (the front end's extra charge a fee); a maker fill
+    in someone else's tx is a trade inside the BM, at the fill's time."""
+    from loledger.adapters.sui import deepbook
+    from loledger.decode.sui_orders import classify_balance_manager
+
+    dep = tx("d1", "2026-03-14T18:07:00Z", W, [(W, USDC, -170_600_000), (W, SUI_TYPE, -2500)], calls=["0xdt::dt_order::create_limit_order_input_fee"],
+             events=[{"type": "0xdb::balance_manager::BalanceEvent",
+                      "json": {"balance_manager_id": BM, "asset": USDC[2:], "amount": "170400000", "deposit": True}}])
+    fill = {"pool_id": POOL, "maker_order_id": "1", "taker_order_id": "2", "price": "568000", "taker_is_bid": False,
+            "base_quantity": "300000000000", "quote_quantity": "170400000", "maker_fee": "0", "maker_fee_is_deep": True,
+            "taker_fee": "0", "taker_fee_is_deep": True, "maker_balance_manager_id": BM, "taker_balance_manager_id": "0xother"}
+    st = {"bms": {BM: {"pools": {POOL: {"base": SUI_TYPE, "quote": USDC, "account": {}}}, "idle": {}}},
+          "foreign": {"x1": {"sender": KEEPER, "timestamp": "2026-03-19T10:00:00Z", "checkpoint": 5, "fills": [fill]}}}
+    moves, txs = normalize(SUI, W, [dep], meta)
+    rows = classify_sui_wallet(W, moves, txs, RuleContext(chain=SUI, wallets={W}, registry=load_registry("Sui")), {BM})
+    assert sorted((r.classification, r.subtype, r.movement.amount) for r in rows) == [
+        (Cls.OTHER, "dex_fee", Decimal("-0.2")), (Cls.TRANSFER, "to_balance_manager", Decimal("-170.4"))]
+    bm_moves, fill_txs = deepbook.bm_movements(SUI, W, [dep], st, meta)
+    txs.update(fill_txs)
+    got = classify_balance_manager(BM, W, bm_moves[BM], txs)
+    assert [(r.tx.tx_hash, r.classification, r.subtype, r.leg_role, r.movement.amount) for r in got] == [
+        ("d1", Cls.TRANSFER, "balance_manager", "in", Decimal("170.4")),
+        ("x1", Cls.SWAP, "deepbook_fill", "in", Decimal("300")),  # the maker's bid bought 300 SUI
+        ("x1", Cls.SWAP, "deepbook_fill", "out", Decimal("-170.4"))]
+    assert fill_txs["x1"].tx_from == KEEPER

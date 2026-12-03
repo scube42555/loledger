@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import csv
+import json
 import threading
 import time
 from collections import defaultdict
@@ -15,7 +16,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..config import display_address, load_settings, norm_address
-from ..costbasis import FIAT, Disposal, Engine, Flag, Leg, Result, load as load_legs
+from ..costbasis import FIAT, PARKED, Disposal, Engine, Flag, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
 from .. import taxdocs
@@ -24,7 +25,6 @@ from .pricehist import HOURLY_DAYS, PriceHistory
 
 D0 = Decimal(0)
 DAILY_FROM = 7 * 86400 + 3600  # chart ranges longer than this use daily prices; up to a week (1D, 1W) hourly
-PARKED = ("escrow:", "staked:", "deposit:", "xp-chain:", "vault:", "offlist:")
 INCOME_CATEGORY = {
     "airdrop": "Airdrop", "unsolicited_dust": "Airdrop", "promotional_gift": "Airdrop",
     "yield_interest": "Interest",
@@ -147,6 +147,13 @@ class AppData:
                 if r["wallet_label"]:
                     self.wallet_by_label[(r["chain"], r["wallet_label"])].add(r["wallet"].split("#")[0])
                     out.setdefault(f"{r['chain']}|{r['wallet'].split('#')[0]}", r["wallet_label"].replace(" · rewards", ""))
+        self.deepbook: dict[str, dict[str, Any]] = {}  # "Sui|<balance manager>" -> owner account + what it holds
+        db = self.root / "data" / "deepbook_state.json"
+        for w, v in (json.loads(db.read_text()) if db.exists() else {}).items():
+            owner = f"Sui|{w.lower() if w.startswith('0x') else w}"
+            for bm, x in v.get("bms", {}).items():
+                self.deepbook[f"Sui|{bm}"] = {"owner": owner, "bm": bm, "fetched": v.get("fetched"), **x}
+                out.setdefault(f"Sui|{bm}", f"DeepBook account · {out.get(owner, w[:10])}")
         return out
 
     def _read_classified(self, path: Path) -> None:
@@ -160,11 +167,16 @@ class AppData:
         from ..costbasis import account
 
         last: dict[str, int] = defaultdict(int)  # engine account -> latest activity in the data
+        orders: dict[str, tuple[str, str]] = {}  # order id / placing tx -> (protocol, order terms)
         gift_to: dict[tuple[str, ...], str] = {}  # (tx, acct, fam) and (tx, fam) of a gift_sent leg -> recipient
         with open(path, newline="") as f:
             for r in csv.DictReader(f):
                 acct = account(r["chain"], r["wallet"])
                 last[acct] = max(last[acct], int(r["timestamp"]))
+                if r["classification"] == "ORDER_PLACED":
+                    for k in (r["order_id"], r["tx_hash"]):
+                        if k:
+                            orders.setdefault(k, (r["protocol"], r["order_details"]))
                 to = r.get("withdrawal_address") or r["counterparty"]  # sent from an exchange: where it went
                 if r["subtype"].split(":")[0] == "gift_sent" and to:
                     cp, gf = norm_address(to), family(r["token"])
@@ -204,6 +216,7 @@ class AppData:
         self.price_ids = {f: v[1] for f, v in ids.items()}
         self.symbol = symbol
         self.gift_to = gift_to
+        self.orders = orders
 
     def label(self, acct: str) -> str:
         return account_label(acct, self._labels)
@@ -356,6 +369,46 @@ class AppData:
         for rows in out.values():
             rows.sort(key=lambda r: (-(r["mv"] or 0), r["symbol"]))
         return out
+
+    def locked(self) -> dict[str, list[dict[str, Any]]]:
+        """Account -> what it has parked outside itself and still there (open DEX orders, stake, vaults, coins on an
+        off-list chain): one entry per bucket, under the account that put the most into it. As booked from the
+        synced history: an order filled or cancelled since the last sync still shows."""
+        held = self.account_assets()
+        kinds = {"staked": "Staked", "deposit": "Stake deposit", "vault": "Yield vault",
+                 "xp-chain": "Avalanche X/P-chain", "offlist": "Bridged to an unsupported chain"}
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for key, rows in held.items():
+            rows = [r for r in rows if not r["dust"]]
+            if key in self.deepbook and rows:  # a DeepBook balance manager: its own account, owned by one wallet
+                x = self.deepbook[key]
+                fetched = datetime.fromtimestamp(x["fetched"], UTC).strftime("%Y-%m-%d %H:%M UTC") if x.get("fetched") else ""
+                out[x["owner"]].append({
+                    "key": key, "what": "DeepBook account", "ref": x["bm"], "terms": "", "assets": rows, "also": [],
+                    "since": "", "deepbook": x, "checked": fetched,
+                    "mv": sum((r["mv"] or D0 for r in rows), D0), "cost": sum((r["cost"] for r in rows), D0)})
+                continue
+            if not key.startswith(PARKED) or not rows:
+                continue
+            src = self.res.parked_from.get(key, {})
+            owner = max(src, key=lambda a: src[a]) if src else ""
+            since = self.res.parked_since.get(key)
+            if key.startswith("escrow:"):
+                ref = key.removeprefix("escrow:")
+                protocol, terms = self.orders.get(ref, ("", ""))
+                what = f"Open order · {protocol or ref.split(':')[0] or 'DEX'}"
+                ref = ref.split(":")[-1]
+            else:
+                kind, _, rest = key.partition(":")
+                what, ref, terms = kinds.get(kind, kind), rest.split(":")[0], ""
+            out[owner].append({
+                "key": key, "what": what, "ref": ref, "terms": terms, "assets": rows,
+                "since": datetime.fromtimestamp(since, UTC).strftime("%Y-%m-%d") if since else "",
+                "also": [self.label(a) for a in src if a != owner],
+                "mv": sum((r["mv"] or D0 for r in rows), D0), "cost": sum((r["cost"] for r in rows), D0)})
+        for v in out.values():
+            v.sort(key=lambda x: -x["mv"])
+        return dict(out)
 
     def wallet_accounts(self, chain: str, address: str, label: str) -> list[str]:
         """Engine accounts behind an addresses.csv row (a Cardano addr1 row is booked under its stake key)."""

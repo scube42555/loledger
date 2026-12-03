@@ -43,6 +43,7 @@ INCOME = {"staking_reward", "pool_reward", "beacon_reward", "proposer_reward", "
 MOVE_SUBTYPES = {"bridge_in", "bridge_out", "self_send", "self_or_passthrough", "wrap", "unwrap", "admin",
                  "from_exchange", "to_exchange", "withdrawal_to_chain", "deposit_from_chain", "from_eoa", "to_eoa",
                  "to_contract", "unknown", "pooled_wallet_coins"}
+PARKED = ("escrow:", "staked:", "deposit:", "xp-chain:", "vault:", "offlist:")  # account keys outside the wallets
 # escrow-like parking: (escrow key template, income type for any excess that comes back)
 PARK_IN = {"bridge_to": "offlist:{dest}", "stake": "staked:{chain}:{fam}", "stake_registration": "deposit:{chain}:{fam}",
            "atomic_export": "xp-chain:{chain}:{fam}", "yield_deposit": "vault:{acct}:{fam}"}
@@ -378,6 +379,9 @@ class Result:
     daily: dict[str, dict[str, tuple[Decimal, Decimal]]] = field(default_factory=dict)  # "YYYY-MM-DD" -> same, end of each day with activity
     written_off: list[tuple[int, str, str, Decimal, Decimal]] = field(default_factory=list)  # closed accounts, no deduction
     methods: tuple[str, str] = ("hifo", "hifo")
+    # parked bucket (open order, stake, vault…) -> account that put coins in -> quantity moved in; and when it first did
+    parked_from: dict[str, dict[str, Decimal]] = field(default_factory=dict)
+    parked_since: dict[str, int] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------------------------------ engine
@@ -471,6 +475,10 @@ class Engine:
     def move(self, ts: int, src: str, dst: str, fam: str, qty: Decimal, why: str) -> None:
         if qty <= 0 or src == dst:
             return
+        if dst.startswith(PARKED) and not src.startswith(PARKED):
+            by = self.res.parked_from.setdefault(dst, {})
+            by[src] = by.get(src, D0) + qty
+            self.res.parked_since.setdefault(dst, ts)
         for lot in self.wallets.take((src, fam), qty, ts, why):
             self.wallets.add((dst, fam), lot)
 
@@ -539,8 +547,8 @@ class Engine:
             settles = bool(orders.keys_for(g)) or any(lg.cls == "ORDER_CANCELLED" or lg.kind == "escrow_out" for lg in g)
             prio = 2 if settles else 0 if all(lg.amount > 0 for lg in g) else 1
             sched.append((g[0].ts, prio, g[0].i, "group", g))
-        for o, i in pairs:
-            sched.append((min(o.ts, i.ts), 1, min(o.i, i.i), "pair", (o, i)))
+        for o, i in pairs:  # out of a DeepBook balance manager: after that second's fills (same-tx deposit/trade/withdraw)
+            sched.append((min(o.ts, i.ts), 2 if o.sub == "balance_manager" else 1, min(o.i, i.i), "pair", (o, i)))
         for acct, (ts, _loss) in self.closures.items():  # after everything else at that second
             sched.append((ts, 3, 0, "close", acct))
         sched.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -1007,7 +1015,7 @@ def write_reports(res: Result, out_dir: Path, prefix: str = "basis") -> dict[str
         for lot in lots:
             acct_basis[a] += lot.cost
             acct_assets[a][fam] += lot.qty
-    parked = ("escrow:", "staked:", "deposit:", "xp-chain:", "vault:", "offlist:")
+    parked = PARKED
     for a in sorted(acct_basis, key=lambda a: -acct_basis[a]):
         if a.startswith(parked) or acct_basis[a] < 1:
             continue
