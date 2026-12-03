@@ -61,6 +61,27 @@ class PriceHistory:
         until = now - now % HOUR - HOUR
         return self._series(HOUR, need, until, keep_from=until - HOURLY_DAYS * DAY)
 
+    def hourly_past(self, need: dict[str, int], until: int) -> dict[str, list[tuple[int, float]]]:
+        """Hourly prices for a span older than the kept window (a chart moved back in time): fetched, not stored."""
+        until -= until % HOUR
+        need = {c: min(d - d % HOUR, until) for c, d in need.items()}
+        groups: dict[int, list[str]] = defaultdict(list)
+        for c, first in need.items():
+            groups[first].append(c)
+        jobs = []
+        for first, coins in groups.items():
+            span = min(MAX_POINTS, (until - first) // HOUR + 1)
+            per = max(1, MAX_POINTS // span)
+            jobs += [(coins[k:k + per], first, span) for k in range(0, len(coins), per)]
+        out: dict[str, list[tuple[int, float]]] = {c: [] for c in need}
+        with ThreadPoolExecutor(8) as pool:
+            for got in pool.map(lambda j: self._get(j, HOUR), jobs):
+                for cid, v in (got or {}).items():
+                    if cid in out:
+                        out[cid] = sorted((round(int(p["timestamp"]) / HOUR) * HOUR, float(p["price"]))
+                                          for p in v.get("prices", []))
+        return out
+
     def _series(self, unit: int, need: dict[str, int], until: int,
                 keep_from: int | None = None) -> dict[str, list[tuple[int, float]]]:
         table, col, cov = TABLES[unit]

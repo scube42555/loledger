@@ -426,8 +426,7 @@ class AppData:
         end = min(end, now)
         if end <= start:
             return []
-        recent = end - start <= DAILY_FROM and start >= now - HOURLY_DAYS * 86400
-        unit = 3600 if recent else 86400  # whole hours (the last week's hourly prices) or days
+        unit = 3600 if end - start <= DAILY_FROM else 86400  # whole hours (a week or less) or days
         step = max(1, -(-(end - start) // ((max(2, points) - 1) * unit))) * unit
         times = list(range(start, end + 1, step))
         days = sorted(self.res.daily)
@@ -453,7 +452,12 @@ class AppData:
                 if f in self.price_ids and h.get(f, (D0, D0))[0] > 0:
                     need.setdefault(self.price_ids[f], t)
         # stored in data/price_history.sqlite: daily for good, hourly for the last week or so
-        stored = self.price_history.daily(need, now - 86400) if unit == 86400 else self.price_history.hourly(need, now)
+        if unit == 86400:
+            stored = self.price_history.daily(need, now - 86400)
+        elif start >= now - HOURLY_DAYS * 86400 + 3600:
+            stored = self.price_history.hourly(need, now)
+        else:  # a short range further back (the chart moved back in time): hourly, fetched for this view only
+            stored = self.price_history.hourly_past(need, end)
         hist = {f: stored.get(self.price_ids[f], []) for f in fams if f in self.price_ids}
         out = []
         for t, h in zip(times, held):

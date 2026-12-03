@@ -34,6 +34,9 @@
       <span id="custom" hidden>
         <input type="date" id="from" class="input small"> – <input type="date" id="to" class="input small">
         <button type="button" class="btn small" id="apply">Show</button></span>
+      <button type="button" class="nav" id="back" title="The same length of time, earlier">◀</button>
+      <button type="button" class="nav" id="fwd" title="The same length of time, later">▶</button>
+      <span class="small" id="zoom-window"></span>
       <span class="muted small" id="zoom-status"></span>
     </div>
     <div class="chart"><canvas id="hist"></canvas></div>
@@ -166,36 +169,64 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
 });
 </script>
 <script>
-let chart = null, req = 0;
-function stamp(t, span) {
-  const d = new Date(t * 1000), p = n => String(n).padStart(2, '0'), day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  return span <= 8 * 86400 ? `${span > 86400 ? day.slice(5) + ' ' : ''}${p(d.getHours())}:${p(d.getMinutes())}` : day;
+let chart = null, req = 0, win = null;  // win: the window shown, {start, end} in unix seconds; null = all time
+const SPAN = {'1d': 86400, '1w': 7 * 86400, '1m': 30 * 86400, '6m': 182 * 86400, '1y': 365 * 86400};
+const nowS = () => Math.floor(Date.now() / 1000);
+const p2 = n => String(n).padStart(2, '0');
+const ymd = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
+function stamp(t, span, withDay) {
+  const d = new Date(t * 1000), time = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  return span <= 8 * 86400 ? (withDay || span > 86400 ? ymd(t).slice(5) + ' ' : '') + time : ymd(t);
 }
-async function showRange(q) {
+async function show(w) {
+  win = w;
+  const now = nowS(), live = !w || w.end >= now - 60;
+  document.getElementById('back').disabled = !w;
+  document.getElementById('fwd').disabled = !w || live;
+  document.getElementById('zoom-window').textContent = !w ? '' :
+    w.end - w.start <= 86400 ? `${stamp(w.start, 2 * 86400)} – ${live ? 'now' : stamp(w.end, 2 * 86400)}`
+                             : `${ymd(w.start)} – ${live ? 'today' : ymd(w.end - 1)}`;
   const me = ++req, status = document.getElementById('zoom-status');
   status.textContent = 'Loading prices…';
+  const q = w ? {start: w.start, end: Math.min(w.end, now + 1)} : {range: 'all'};
   const r = await fetch('{{ url_for("portfolio_history") }}?' + new URLSearchParams(q));
   if (me !== req) return;  // a newer choice is loading
-  if (!r.ok) { status.textContent = await r.text(); return; }
+  if (!r.ok) { status.textContent = 'Could not load that range.'; return; }
   const H = await r.json();
   status.textContent = H.length ? '' : 'No holdings in that range.';
-  const span = H.length > 1 ? H[H.length - 1].t - H[0].t : 0, labels = H.map(p => stamp(p.t, span));
+  const span = H.length > 1 ? H[H.length - 1].t - H[0].t : 0, labels = H.map(p => stamp(p.t, span, !live));
   if (chart) chart.destroy();
   chart = lineChart(document.getElementById('hist'), labels, [
     {label: 'Market value', data: H.map(p => p.mv), color: '--c1'},
     {label: 'Cost basis', data: H.map(p => p.cost), color: '--c2', dash: [5, 4]}]);
 }
+function step(dir) {
+  if (!win) return;
+  const len = win.end - win.start, now = nowS();
+  let start = win.start + dir * len, end = win.end + dir * len;
+  if (end > now) { end = now; start = now - len; }  // forward stops at today, keeping the length
+  show({start, end});
+}
+document.getElementById('back').onclick = () => step(-1);
+document.getElementById('fwd').onclick = () => step(1);
 document.querySelectorAll('#zoom button[data-r]').forEach(b => b.onclick = () => {
   document.querySelectorAll('#zoom button[data-r]').forEach(x => x.classList.toggle('on', x === b));
-  const custom = b.dataset.r === 'custom';
+  const r = b.dataset.r, custom = r === 'custom';
   document.getElementById('custom').hidden = !custom;
-  if (!custom) showRange({range: b.dataset.r});
+  if (!custom) show(r === 'all' ? null : {start: nowS() - SPAN[r], end: nowS()});
 });
 document.getElementById('apply').onclick = () => {
   const f = document.getElementById('from').value, t = document.getElementById('to').value;
-  if (f) showRange({from: f, to: t});
+  if (!f) return;
+  const start = Date.parse(f) / 1000, end = t ? Date.parse(t) / 1000 + 86400 : nowS();
+  if (end > start) show({start, end});
 };
-showRange({range: 'all'});
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input, select, textarea') || !win) return;
+  if (e.key === 'ArrowLeft') step(-1);
+  if (e.key === 'ArrowRight' && !document.getElementById('fwd').disabled) step(1);
+});
+show(null);
 document.querySelectorAll('canvas.spark').forEach(c => {
   const v = JSON.parse(c.dataset.v); if (v.length < 2) return;
   const x = c.getContext('2d'), w = c.width, h = c.height, lo = Math.min(...v), hi = Math.max(...v);

@@ -141,11 +141,13 @@ After classification:
     classified.csv legs, spam only counted). Each card's metadata and image are fetched on demand from the token's
     tokenURI / uri (chain RPC; ipfs:// via ipfs.io), cached in `data/nft_cache/` (network errors aren't cached), and
     served by `/nfts/<key>/image` with a sandbox CSP. Spam NFTs are never fetched (their links are scam sites).
-    The value chart (`/portfolio/history?range=1d|1w|1m|6m|1y|all` or `from`/`to`, `AppData.value_series`): holdings
+    The value chart (`/portfolio/history?range=1d|1w|1m|6m|1y|all`, `start`/`end` unix seconds, or `from`/`to` dates;
+    `AppData.value_series`; ◀ ▶ and the arrow keys shift the window by its own length, never past now): holdings
     from the engine's end-of-day snapshots (`Result.daily`), ~90 points. Prices come from `data/price_history.sqlite`
     (`web/pricehist.py`: per-coin coverage, only times not yet stored are fetched from DefiLlama; its own file so a
     running sync's write lock never blocks it): daily prices kept for good, and hourly prices for the last
-    `HOURLY_DAYS` (older hours deleted), used by ranges of up to a week that lie within that window (1D, 1W).
+    `HOURLY_DAYS` (older hours deleted), used by ranges of up to a week that lie within that window (1D, 1W). A
+    week-or-less range further back gets hourly prices fetched for that view only (`PriceHistory.hourly_past`).
     The last point uses live prices. "Avg monthly income" = `AppData.income_stats` (last 12 complete months).
     Cards link to the token on the chain's explorer (`explorer_web`/nft/<contract>/<id>); the metadata's own link
     shows only when not on a retired site (`nfts.DEAD_HOSTS`: POAP's token pages now redirect to poap.xyz).

@@ -30,7 +30,7 @@ def _bare(res: object) -> object:
         def daily(self, need: object, until: int) -> dict[str, list[tuple[int, float]]]:
             return {}
 
-        hourly = daily
+        hourly = hourly_past = daily
 
     d.price_history = NoPrices()  # type: ignore[assignment]
     return d

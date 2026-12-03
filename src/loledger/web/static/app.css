@@ -189,6 +189,8 @@ figure.nft figcaption { padding: 8px 10px 10px; display: grid; gap: 3px; }
 /* portfolio: chart zoom, income breakdown */
 .zoom { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
 .zoom > button { border: 1px solid var(--line); background: var(--card); color: var(--muted); padding: 3px 9px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
+.zoom > button.nav { margin-left: 6px; } .zoom > button.nav + button.nav { margin-left: 0; }
+.zoom > button:disabled { opacity: .35; cursor: default; }
 .zoom > button.on { background: var(--chip); color: var(--accent); border-color: var(--accent); }
 .zoom .input.small { padding: 2px 6px; font-size: 12px; }
 .income-box { max-width: 360px; margin: 4px 0 12px; }

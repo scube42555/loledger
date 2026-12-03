@@ -71,3 +71,17 @@ def test_hourly_keeps_only_the_last_days_and_fetches_new_hours(tmp_path: Path) -
     assert got["eth"][0][0] == much_later - 1800 - HOUR - HOURLY_DAYS * DAY  # clipped to the kept window
     with sqlite3.connect(tmp_path / FILE) as con:
         assert con.execute("SELECT MIN(hour) FROM hourly").fetchone()[0] >= much_later - 1800 - HOUR - HOURLY_DAYS * DAY
+
+
+def test_hourly_past_is_fetched_for_the_view_and_not_stored(tmp_path: Path) -> None:
+    calls: list[tuple[list[str], int, int, int]] = []
+
+    def fetch(coins: list[str], start: int, span: int, unit: int) -> dict[str, Any]:
+        calls.append((coins, start, span, unit))
+        return {c: {"prices": [{"timestamp": start + k * HOUR + 5, "price": 2.0} for k in range(span)]} for c in coins}
+
+    ph = PriceHistory(tmp_path, fetch)
+    got = ph.hourly_past({"eth": D0, "btc": D0 + HOUR}, D0 + DAY)
+    assert sorted(calls) == [(["btc"], D0 + HOUR, 24, HOUR), (["eth"], D0, 25, HOUR)]
+    assert got["eth"][0] == (D0, 2.0) and len(got["btc"]) == 24
+    assert not (tmp_path / FILE).exists()  # nothing written

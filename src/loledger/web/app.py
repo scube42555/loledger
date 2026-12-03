@@ -106,18 +106,21 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
 
     @app.get("/portfolio/history")
     def portfolio_history() -> Response:
-        """Market value and cost basis over a range: ?range=1d|1w|1m|6m|1y|all, or ?from=YYYY-MM-DD&to=YYYY-MM-DD."""
+        """Market value and cost basis over a range: ?range=1d|1w|1m|6m|1y|all, ?start=&end= (unix seconds), or
+        ?from=YYYY-MM-DD&to=YYYY-MM-DD."""
         now = int(time.time())
         rng = request.args.get("range", "all")
         try:
-            if request.args.get("from"):
+            if request.args.get("start"):
+                start, end = int(request.args["start"]), int(request.args.get("end") or now + 1)
+            elif request.args.get("from"):
                 start = int(datetime.fromisoformat(request.args["from"]).replace(tzinfo=UTC).timestamp())
                 to = request.args.get("to") or ""
                 end = int(datetime.fromisoformat(to).replace(tzinfo=UTC).timestamp()) + 86399 if to else now + 1
             else:
                 start, end = (now - RANGES[rng] if rng in RANGES else 0), now + 1
         except ValueError:
-            abort(400, "dates must be YYYY-MM-DD")
+            abort(400, "dates must be YYYY-MM-DD (start/end: unix seconds)")
         if end <= start:
             abort(400, "the range ends before it starts")
         return jsonify(data.value_series(start, end))
