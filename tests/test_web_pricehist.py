@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
-from loledger.web.pricehist import DAY, PriceHistory
+from loledger.web.pricehist import DAY, FILE, HOUR, HOURLY_DAYS, PriceHistory
 
 D0 = 1_700_000_000 - 1_700_000_000 % DAY
 
 
 def _fake(calls: list[tuple[list[str], int, int]], fail: set[int] | None = None) -> Any:
-    def fetch(coins: list[str], start: int, span: int) -> dict[str, Any]:
+    def fetch(coins: list[str], start: int, span: int, unit: int = DAY) -> dict[str, Any]:
+        assert unit == DAY
         calls.append((coins, start, span))
         if fail and start in fail:
             raise OSError("offline")
@@ -45,3 +47,27 @@ def test_long_history_is_split_and_a_failed_chunk_is_retried(tmp_path: Path) -> 
     ph.fetch = _fake(calls)
     assert len(PriceHistory(tmp_path, ph.fetch).daily({"btc": D0}, D0 + 699 * DAY)["btc"]) == 700
     assert calls  # the missed chunk was asked for again
+
+
+def test_hourly_keeps_only_the_last_days_and_fetches_new_hours(tmp_path: Path) -> None:
+    calls: list[tuple[list[str], int, int, int]] = []
+
+    def fetch(coins: list[str], start: int, span: int, unit: int) -> dict[str, Any]:
+        calls.append((coins, start, span, unit))
+        return {c: {"prices": [{"timestamp": start + k * HOUR, "price": 1.0} for k in range(span)]} for c in coins}
+
+    ph = PriceHistory(tmp_path, fetch)
+    now = D0 + 20 * DAY + 1800  # half past the hour
+    got = ph.hourly({"eth": now - 2 * DAY}, now)
+    assert got["eth"][0][0] == now - 1800 - 2 * DAY and got["eth"][-1][0] == now - 1800 - HOUR  # last complete hour
+    assert calls == [(["eth"], now - 1800 - 2 * DAY, 48, HOUR)]
+    calls.clear()
+    later = now + 3 * HOUR
+    ph.hourly({"eth": later - DAY}, later)
+    assert calls == [(["eth"], now - 1800, 3, HOUR)]  # just the new hours
+    calls.clear()
+    much_later = now + 30 * DAY  # everything stored is now too old: deleted, and asked for again
+    got = ph.hourly({"eth": much_later - 30 * DAY}, much_later)
+    assert got["eth"][0][0] == much_later - 1800 - HOUR - HOURLY_DAYS * DAY  # clipped to the kept window
+    with sqlite3.connect(tmp_path / FILE) as con:
+        assert con.execute("SELECT MIN(hour) FROM hourly").fetchone()[0] >= much_later - 1800 - HOUR - HOURLY_DAYS * DAY

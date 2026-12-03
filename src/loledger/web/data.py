@@ -19,10 +19,10 @@ from ..costbasis import FIAT, Disposal, Engine, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
 from ..taxforms import EXPORTS, Profile, TaxYear, build_year, carryover_out, year_notes
-from .pricehist import PriceHistory
+from .pricehist import HOURLY_DAYS, PriceHistory
 
 D0 = Decimal(0)
-DAILY_FROM = 20 * 86400  # chart ranges longer than this use stored daily prices; shorter ones hourly (live)
+DAILY_FROM = 7 * 86400 + 3600  # chart ranges longer than this use daily prices; up to a week (1D, 1W) hourly
 PARKED = ("escrow:", "staked:", "deposit:", "xp-chain:", "vault:", "offlist:")
 INCOME_CATEGORY = {
     "airdrop": "Airdrop", "unsolicited_dust": "Airdrop", "promotional_gift": "Airdrop",
@@ -102,7 +102,6 @@ class AppData:
         self.settings = load_settings(None)
         self._prices: Prices | None = None
         self.price_history = PriceHistory(root)
-        self._hist_cache: dict[tuple[Any, ...], tuple[float, dict[str, list[tuple[int, float]]]]] = {}
         self.proceeds_choice = ""  # set on the tax page; overrides tax_profile.yaml until the server stops
         self.refresh()
 
@@ -427,7 +426,8 @@ class AppData:
         end = min(end, now)
         if end <= start:
             return []
-        unit = 86400 if end - start > DAILY_FROM else 3600  # whole days (stored daily prices) or hours
+        recent = end - start <= DAILY_FROM and start >= now - HOURLY_DAYS * 86400
+        unit = 3600 if recent else 86400  # whole hours (the last week's hourly prices) or days
         step = max(1, -(-(end - start) // ((max(2, points) - 1) * unit))) * unit
         times = list(range(start, end + 1, step))
         days = sorted(self.res.daily)
@@ -447,16 +447,14 @@ class AppData:
                     tot += q * p0
             top = max(top, tot)
         fams = sorted(f for f, v in peak.items() if v > 1 and v >= top / 1000)
-        if end - start > DAILY_FROM:  # daily prices, stored for good (data/price_history.sqlite)
-            need: dict[str, int] = {}
-            for t, h in zip(times, held):
-                for f in fams:
-                    if f in self.price_ids and h.get(f, (D0, D0))[0] > 0:
-                        need.setdefault(self.price_ids[f], t)
-            stored = self.price_history.daily(need, now - 86400)
-            hist = {f: stored.get(self.price_ids[f], []) for f in fams if f in self.price_ids}
-        else:  # hourly, for short ranges: fetched, kept in memory a few minutes
-            hist = self._price_history(fams, times[0], step, len(times))
+        need: dict[str, int] = {}  # coin -> first time it is needed
+        for t, h in zip(times, held):
+            for f in fams:
+                if f in self.price_ids and h.get(f, (D0, D0))[0] > 0:
+                    need.setdefault(self.price_ids[f], t)
+        # stored in data/price_history.sqlite: daily for good, hourly for the last week or so
+        stored = self.price_history.daily(need, now - 86400) if unit == 86400 else self.price_history.hourly(need, now)
+        hist = {f: stored.get(self.price_ids[f], []) for f in fams if f in self.price_ids}
         out = []
         for t, h in zip(times, held):
             mv = cost = D0
@@ -480,41 +478,6 @@ class AppData:
             mv = sum((q * live.usd[f] for f, (q, _c) in cur.items() if f in live.usd and f not in FIAT), D0)
             cost = sum((c for f, (_q, c) in cur.items() if f not in FIAT), D0)
             out.append({"t": now, "mv": float(mv), "cost": float(cost)})
-        return out
-
-    def _price_history(self, fams: list[str], start: int, step: int, n: int) -> dict[str, list[tuple[int, float]]]:
-        """fam -> [(ts, usd)] from DefiLlama's /chart (at most 500 points per request); cached per query."""
-        from concurrent.futures import ThreadPoolExecutor
-
-        ids = {f: self.price_ids[f] for f in fams if f in self.price_ids}
-        key = (start // step, step, n, tuple(sorted(set(ids.values()))))
-        ttl = 300 if step < 86400 else 3600
-        hit = self._hist_cache.get(key)
-        if hit and time.time() - hit[0] < ttl:
-            return hit[1]
-        rev: dict[str, list[str]] = defaultdict(list)
-        for f, i in ids.items():
-            rev[i].append(f)
-        keys = sorted(rev)
-        per = max(1, 500 // n)
-        http = HttpClient(8)
-
-        def get(chunk: list[str]) -> dict[str, Any]:
-            try:
-                body = http.request_json("GET", "https://coins.llama.fi/chart/" + ",".join(chunk), params={
-                    "start": start, "span": n, "period": f"{step // 3600}h", "searchWidth": f"{max(step // 3600, 6)}h"})
-                return dict((body or {}).get("coins", {}))
-            except Exception:  # offline or refused: the user's own prices are the fallback
-                return {}
-
-        out: dict[str, list[tuple[int, float]]] = {}
-        with ThreadPoolExecutor(8) as pool:
-            for coins in pool.map(get, [keys[k:k + per] for k in range(0, len(keys), per)]):
-                for cid, v in coins.items():
-                    pts = sorted((int(p["timestamp"]), float(p["price"])) for p in v.get("prices", []))
-                    for f in rev.get(cid, []):
-                        out[f] = pts
-        self._hist_cache[key] = (time.time(), out)
         return out
 
     # -- income ------------------------------------------------------------------------------------

@@ -24,7 +24,15 @@ def _bare(res: object) -> object:
 
     d = AppData.__new__(AppData)
     d.res = res  # type: ignore[assignment]
-    d.timeline, d.price_ids, d._hist_cache = {}, {}, {}
+    d.timeline, d.price_ids = {}, {}
+
+    class NoPrices:  # offline: the user's own prices are used
+        def daily(self, need: object, until: int) -> dict[str, list[tuple[int, float]]]:
+            return {}
+
+        hourly = daily
+
+    d.price_history = NoPrices()  # type: ignore[assignment]
     return d
 
 
