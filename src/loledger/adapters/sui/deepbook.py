@@ -219,6 +219,7 @@ def _open_orders(st: dict[str, Any], history: list[dict[str, Any]], meta_of: Any
 
 
 SUI = "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+PACKAGE = "0x2c8d603bc51326b8c13cef9dd07031a408a48dddb541963357661df5d3204809"  # DeepBook v3, original id
 
 
 def summary(st: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -240,11 +241,14 @@ def summary(st: dict[str, Any]) -> dict[str, dict[str, Any]]:
                                "qty": Decimal(o["qty"]).scaleb(-bd), "left": left, "since": o.get("ts"),
                                "locked": (left * price, qs) if o["bid"] else (left, bs)})
             acct = p["account"]
-            for k, (sym, dec) in (("base", (bs, bd)), ("quote", (qs, qd)), ("deep", ("DEEP", 6))):
+            for k, ct, (sym, dec) in (("base", p["base"], (bs, bd)), ("quote", p["quote"], (qs, qd)), ("deep", DEEP, ("DEEP", 6))):
                 v = int((acct.get("settled_balances") or {}).get(k, 0)) - int((acct.get("owed_balances") or {}).get(k, 0))
                 if v:
-                    settled.append((Decimal(v).scaleb(-dec), sym, f"{bs}/{qs}"))
-        idle = [(Decimal(v).scaleb(-e["idle_meta"][ct][1]), e["idle_meta"][ct][0]) for ct, v in e["idle"].items() if v]
+                    settled.append({"amount": Decimal(v).scaleb(-dec), "symbol": sym, "pool_name": f"{bs}/{qs}",
+                                    "pool": pool, "base": p["base"], "quote": p["quote"], "coin": ct, "raw": v,
+                                    "decimals": dec})
+        idle = [{"amount": Decimal(v).scaleb(-e["idle_meta"][ct][1]), "symbol": e["idle_meta"][ct][0], "coin": hex0x(ct),
+                 "raw": v, "decimals": e["idle_meta"][ct][1]} for ct, v in e["idle"].items() if v]
         out[bm] = {"orders": orders, "settled": settled, "idle": idle, "fetched": st.get("fetched")}
     return out
 

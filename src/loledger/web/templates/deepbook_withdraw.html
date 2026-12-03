@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Withdraw from DeepBook{% endblock %}
+{% block body %}
+<section class="card">
+  <h2>Withdraw from DeepBook account <code>{{ x.bm[:10] }}…{{ x.bm[-6:] }}</code></h2>
+  <p>Moves everything this DeepBook account holds back to its owner, <b>{{ label }}</b>
+    (<code class="addr">{{ owner[:10] }}…{{ owner[-6:] }}</code>), in one transaction you sign in your own wallet (Slush).
+    This page never sees a key: it builds the transaction, has the network simulate it so you can check the amounts,
+    and hands it to the wallet, which shows it again before you approve.</p>
+  <table class="t compact">
+    <thead><tr><th>What</th><th class="r">Amount</th></tr></thead>
+    <tbody>
+    {% for s in x.settled %}<tr><td>Filled, not yet withdrawn ({{ s.pool_name }} pool)</td><td class="r">{{ s.amount|qty }} {{ s.symbol }}</td></tr>{% endfor %}
+    {% for i in x.idle %}<tr><td>Idle in the account</td><td class="r">{{ i.amount|qty }} {{ i.symbol }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">As read from the chain at the last sync ({{ checked }}). Open orders are not touched: their
+    coins stay locked until they fill or you cancel them. The transaction: prove ownership, settle each pool's filled
+    amounts into the account (<code>pool::withdraw_settled_amounts</code>), then <code>balance_manager::withdraw_all</code>
+    for each coin, sent to the owner.</p>
+  <p><button class="btn primary" id="connect">Connect wallet and simulate</button>
+     <button class="btn" id="sign" disabled>Sign in wallet…</button></p>
+  <div id="sim" hidden>
+    <h3>Simulated result for your wallet</h3>
+    <table class="t compact"><thead><tr><th>Coin</th><th class="r">Change</th></tr></thead><tbody id="sim-rows"></tbody></table>
+  </div>
+  <div id="log" class="small"></div>
+  <p class="muted small">After it goes through, re-sync this wallet on the <a href="{{ url_for('accounts') }}">Accounts</a> page:
+    the withdrawal is booked as a transfer between your own accounts (not taxable).</p>
+</section>
+<script type="application/json" id="withdraw-data">{{ cfg|tojson }}</script>
+<script type="module" src="{{ url_for('static', filename='js/deepbook_withdraw.js') }}"></script>
+{% endblock %}

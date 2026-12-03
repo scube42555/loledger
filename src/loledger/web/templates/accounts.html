@@ -33,9 +33,10 @@
                   {% for o in db.orders %}<li>Open order: {{ o.side|lower }} {{ o.left|qty }} {{ o.base }} @ {{ o.price|qty }} {{ o.quote }}
                     {% if o.left|float < o.qty|float %}<span class="muted">({{ o.qty|qty }} placed)</span>{% endif %}
                     · locks {{ o.locked[0]|qty }} {{ o.locked[1] }}{% if o.since %} <span class="muted">· placed {{ o.since|int|datefmt }}</span>{% endif %}</li>{% endfor %}
-                  {% for v, sym, pool in db.settled %}<li>Filled, not yet withdrawn: {{ v|qty }} {{ sym }} <span class="muted">({{ pool }} pool)</span></li>{% endfor %}
-                  {% for v, sym in db.idle %}<li>Idle in the account: {{ v|qty }} {{ sym }}</li>{% endfor %}
+                  {% for x2 in db.settled %}<li>Filled, not yet withdrawn: {{ x2.amount|qty }} {{ x2.symbol }} <span class="muted">({{ x2.pool_name }} pool)</span></li>{% endfor %}
+                  {% for x2 in db.idle %}<li>Idle in the account: {{ x2.amount|qty }} {{ x2.symbol }}</li>{% endfor %}
                 </ul>
+                {% if db.settled or db.idle %}<a class="btn small" href="{{ url_for('deepbook_withdraw', bm=x.ref) }}" onclick="event.stopPropagation()">Withdraw to wallet…</a>{% endif %}
                 <div class="muted small">Read from the chain at the last sync ({{ x.checked }}). Fills here happen in other traders' transactions
                   and are booked from the account's history.</div>{% endif %}</td>
               <td class="nowrap">{{ x.since }}</td>

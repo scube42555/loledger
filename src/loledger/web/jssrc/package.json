@@ -1,0 +1,12 @@
+{
+  "name": "loledger-webjs",
+  "private": true,
+  "description": "Browser bundles for the web app (built by scripts/build_js.sh into ../static/js/)",
+  "dependencies": {
+    "@mysten/sui": "3.0.1",
+    "@mysten/wallet-standard": "0.22.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

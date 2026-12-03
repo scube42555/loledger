@@ -29,3 +29,5 @@ overrides.yaml
 manual.yaml
 exchange_deposits.yaml
 sync.yaml
+
+node_modules/

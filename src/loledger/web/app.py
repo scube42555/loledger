@@ -242,6 +242,25 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                form=form or {}, n_wallets=len(wallets), total=sum(chain_mv.values(), Decimal(0))
                                + sum((e["v"]["mv"] for e in ex if e["v"]), Decimal(0)))
 
+    @app.get("/deepbook/withdraw")
+    def deepbook_withdraw() -> str:
+        """Withdraw what a DeepBook balance manager holds to its owner wallet: built and simulated in the browser,
+        signed in the user's own Sui wallet (static/js/deepbook_withdraw.js). Nothing here holds a key."""
+        from ..adapters.sui.deepbook import PACKAGE, SUI
+
+        x = data.deepbook.get(f"Sui|{request.args.get('bm', '')}")
+        if x is None:
+            abort(404)
+        owner = x["owner"].split("|", 1)[1]
+        coins = {i["coin"]: [i["symbol"], i["decimals"]] for i in x["settled"] + x["idle"]}
+        coins.setdefault(SUI, ["SUI", 9])
+        cfg = {"bm": x["bm"], "owner": owner, "package": PACKAGE, "coins": coins,
+               "settled": [{k: str(v) for k, v in i.items()} for i in x["settled"]],
+               "idle": [{k: str(v) for k, v in i.items()} for i in x["idle"]]}
+        return render_template("deepbook_withdraw.html", x=x, cfg=cfg, owner=owner, label=data.label(x["owner"]),
+                               checked=datetime.fromtimestamp(x["fetched"], UTC).strftime("%Y-%m-%d %H:%M UTC")
+                               if x.get("fetched") else "")
+
     def gift_recipients(wallets: list[acc.Wallet]) -> list[dict[str, Any]]:
         """The Gift rows of addresses.csv (plus any other address a gift_sent leg went to), each with the lots given
         to it: FMV at the gift, and the basis and acquisition date the recipient carries over."""

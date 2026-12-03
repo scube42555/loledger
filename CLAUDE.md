@@ -104,6 +104,11 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
      are cached per digest. The sync also saves the BM's live state (open orders, filled-but-unwithdrawn, idle coins)
      in the store and `data/deepbook_state.json` (shown on the Accounts page). A withdrawal out of a BM is scheduled after
      that second's fills (`Engine.run`), so a deposit/fill/withdraw in one tx books in that order.
+     `/deepbook/withdraw?bm=` (linked from the Accounts entry when something is filled-but-unwithdrawn or idle) builds a
+     withdraw-everything tx (proof as owner, `pool::withdraw_settled_amounts` per pool, `withdraw_all` per coin, to the
+     owner) in the browser with the latest DeepBook package version, simulates it, and has the user's own wallet sign it
+     (Wallet Standard; the server holds no key). The browser code is `web/jssrc/deepbook_withdraw.mjs`, bundled with
+     pinned versions into `web/static/js/deepbook_withdraw.js` by `scripts/build_js.sh` (rebuild after editing it).
    - **Exchanges** (`exchanges.py`): exchange deposits and withdrawals are linked to wallet txs by tx hash,
      falling back to amount/time/deposit address.
 5. **Prices** (`prices.py`, `enrich.py`): DefiLlama, cached per coin per hour. The fallbacks are

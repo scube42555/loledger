@@ -198,3 +198,4 @@ select.mini { font: inherit; font-size: 12px; color: var(--accent); background: 
 .income-box tfoot th, .income-box tfoot td { border-top: 1px solid var(--line); }
 .locked-head { margin: 12px 0 4px; font-size: 13px; }
 .db { margin: 4px 0 2px 16px; padding: 0; } .db li { margin: 1px 0; }
+#log .ok { color: var(--pos, #16a34a); } #log .err { color: var(--neg, #dc2626); } #log p { margin: 4px 0; }
