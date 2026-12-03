@@ -45,8 +45,12 @@ chains:
     explorer: routescan          # verified 2026-11-18: all account endpoints + balancehistory on chain 1
     beacon_withdrawals: true     # consensus-layer withdrawals are not txs; fetched from Etherscan (needs key)
     explorer_rps: 2
-    rpc_url: https://eth.drpc.org      # publicnode is pruned: null receipts for older txs (2026-11-18)
-    rpc_batch: 3                 # drpc free plan on Ethereum: max 3 calls per batch
+    rpc_url: https://eth-mainnet.public.blastapi.io   # archive; batches of 10 at 4/s fine (2026-12-02)
+    rpc_batch: 10
+    rpc_fallback:                # tried in order for what the one before can't answer (2026-12-02). Not usable:
+      - https://rpc.mevblocker.io       # publicnode (receipts only ~1 week), cloudflare-eth (stale since 2024),
+      - https://eth-pokt.nodies.app     # eth.llamarpc.com / tenderly (DNS-blocked here), drpc public (429s fast)
+      - https://eth.drpc.org
     rpc_rps: 4
   Base:
     price_chain: base            # DefiLlama coin prefix

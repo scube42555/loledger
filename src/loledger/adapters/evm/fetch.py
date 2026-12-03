@@ -154,61 +154,94 @@ class ExplorerClient:
 
 
 class RpcClient:
-    """Batched JSON-RPC with per-call caching (immutable results only)."""
+    """Batched JSON-RPC with per-call caching (immutable results only).
+
+    rpc_url first, then each rpc_fallback: keys a node answers with null (pruned) or an error go to the next one,
+    and a node that stays rate-limited or unreachable is dropped for the rest of the run."""
 
     def __init__(self, chain: ChainConfig, store: Store, http: HttpClient) -> None:
         if not chain.rpc_url:
             raise ValueError(f"no rpc_url configured for {chain.name}")
-        self.url = chain.rpc_url
+        self.urls = [chain.rpc_url, *chain.rpc_fallback]
+        self.dead: set[str] = set()
         self.store = store
         self.http = http
         self.source = f"rpc:{chain.chain_id}"
-        self.batch = max(1, chain.rpc_batch)
+        self.batch = {u: max(1, chain.rpc_batch) for u in self.urls}
+
+    @property
+    def url(self) -> str:
+        """The first node still in use."""
+        return next((u for u in self.urls if u not in self.dead), self.urls[-1])
 
     def call_many(self, method: str, keys: Iterable[str],
                   params_for: Callable[[str], list[Any]]) -> dict[str, Any]:
         """Return {key: result}. Cached results are reused; null results are not cached."""
         out: dict[str, Any] = {}
         todo: list[str] = []
-        nulls = 0
         for k in dict.fromkeys(keys):
             cached = self.store.get_raw(self.source, method, {"key": k})
             if cached is not None:
                 out[k] = cached
             else:
                 todo.append(k)
+        asked = len(todo)
+        live = [u for u in self.urls if u not in self.dead] or self.urls[-1:]
+        for n, url in enumerate(live):
+            if not todo:
+                break
+            if n:
+                log.info("  %d %s call(s) left for %s", len(todo), method, url)
+            todo = self._call_at(url, method, todo, params_for, out, last=n == len(live) - 1)
+        if todo:
+            log.warning("  no node answered %d/%d %s calls (null or error; pruned node? check rpc_url)",
+                        len(todo), asked, method)
+        return out
+
+    def _call_at(self, url: str, method: str, todo: list[str], params_for: Callable[[str], list[Any]],
+                 out: dict[str, Any], *, last: bool) -> list[str]:
+        """Ask one node for todo's keys; return the keys it gave no result for."""
+        left: list[str] = []
         i = 0
         while i < len(todo):
-            chunk = todo[i:i + self.batch]
+            chunk = todo[i:i + self.batch[url]]
             payload = [{"jsonrpc": "2.0", "id": j, "method": method, "params": params_for(k)}
                        for j, k in enumerate(chunk)]
             try:
-                body = self.http.request_json("POST", self.url, json_body=payload, check=_check_rpc_batch)
+                body = self.http.request_json("POST", url, json_body=payload, check=_check_rpc_batch)
+                by_id = {r.get("id"): r for r in body} if isinstance(body, list) else {}
+                for j, k in enumerate(chunk):
+                    r = by_id.get(j)
+                    if r is None or ("error" in r and _rate_limited(r["error"])):
+                        r = self.http.request_json("POST", url, json_body=payload[j], check=_check_rpc_batch)
+                    result = r.get("result") if isinstance(r, dict) else None
+                    if result is not None:
+                        self.store.put_raw(self.source, method, {"key": k}, result)
+                        out[k] = result
+                    else:
+                        left.append(k)
             except httpx.HTTPStatusError as e:
                 limit = re.search(r"more than (\d+) requests", e.response.text)
-                if e.response.status_code == 400 and limit and int(limit.group(1)) < self.batch:
-                    self.batch = max(1, int(limit.group(1)))
-                    log.warning("  %s caps batches at %d; shrinking", self.url, self.batch)
+                if e.response.status_code == 400 and limit and int(limit.group(1)) < self.batch[url]:
+                    self.batch[url] = max(1, int(limit.group(1)))
+                    log.warning("  %s caps batches at %d; shrinking", url, self.batch[url])
                     continue
-                raise
+                if last:
+                    raise
+                return self._drop(url, e, left + todo[i:])
+            except (TransientError, httpx.TransportError) as e:
+                if last:
+                    raise
+                return self._drop(url, e, left + todo[i:])
             i += len(chunk)
-            by_id = {r.get("id"): r for r in body} if isinstance(body, list) else {}
-            for j, k in enumerate(chunk):
-                r = by_id.get(j)
-                if r is None or "error" in r:
-                    r = self.http.request_json("POST", self.url, json_body=payload[j], check=_check_rpc_one)
-                result = r.get("result")
-                if result is not None:
-                    self.store.put_raw(self.source, method, {"key": k}, result)
-                    out[k] = result
-                else:
-                    nulls += 1
-            if (i // self.batch) % 10 == 9:
-                log.info("  rpc %s: %d/%d", method, min(i + self.batch, len(todo)), len(todo))
-        if nulls:
-            log.warning("  %s returned null for %d/%d %s calls (pruned node? check rpc_url)",
-                        self.url, nulls, len(todo), method)
-        return out
+            if (i // self.batch[url]) % 10 == 9:
+                log.info("  rpc %s: %d/%d", method, min(i, len(todo)), len(todo))
+        return left
+
+    def _drop(self, url: str, err: Exception, left: list[str]) -> list[str]:
+        self.dead.add(url)
+        log.warning("  %s unavailable (%s); using the next RPC for the rest of this run", url, err)
+        return left
 
 
 def _rate_limited(err: Any) -> bool:
@@ -221,13 +254,6 @@ def _check_rpc_batch(body: Any) -> None:
         raise TransientError(str(body["error"]))
     if isinstance(body, list) and body and all("error" in r and _rate_limited(r["error"]) for r in body):
         raise TransientError("batch rate limited")
-
-
-def _check_rpc_one(body: Any) -> None:
-    if isinstance(body, dict) and "error" in body:
-        if _rate_limited(body["error"]):
-            raise TransientError(str(body["error"]))
-        raise ExplorerError(f"rpc error: {body['error']}")
 
 
 @dataclass

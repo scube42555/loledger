@@ -67,6 +67,7 @@ class ChainConfig:
     credit_subtype: str = ""  # exchanges: what bare credits are (user-confirmed), e.g. staking_reward
     beacon_withdrawals: bool = False  # Ethereum: fetch consensus-layer withdrawals (Etherscan only)
     explorer_web: str = ""  # the block explorer's website (EVM: links to an NFT's page, /nft/<contract>/<id>)
+    rpc_fallback: tuple[str, ...] = ()  # EVM: RPCs tried in order when rpc_url rate-limits, errors or returns null
 
     @property
     def explorer_url(self) -> str:
@@ -134,6 +135,7 @@ def _chain_from_dict(name: str, d: dict[str, Any]) -> ChainConfig:
         deposit_addresses=tuple(norm_address(a) for a in d.get("deposit_addresses") or []),
         credit_subtype=str(d.get("credit_subtype", "")),
         rpc_batch=int(d.get("rpc_batch", 20)),
+        rpc_fallback=tuple(str(u) for u in d.get("rpc_fallback") or []),
         dust_native=str(d.get("dust_native", "0")),
     )
 
