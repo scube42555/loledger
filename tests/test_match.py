@@ -32,6 +32,15 @@ def test_exchanger_swap_matched_and_relabelled() -> None:
     assert 0.5 < out.confidence < 1.0
 
 
+def test_swap_receipt_marked_by_an_override_is_still_paired_with_what_paid_for_it() -> None:
+    out = ev("Solana", "a", T0, "SOL", "-0.25", "-63.65", Cls.TRANSFER, "to_eoa", cp="dep")
+    inn = ev("Hedera", "b", T0 + 200, "HBAR", "180", "62.49", Cls.TRANSFER, "exchanger_swap_in", cp="svc")
+    same = ev("Hedera", "c", T0 + 100, "HBAR", "-180", "-62", Cls.TRANSFER, "exchanger_swap_out")
+    [m] = match_flows([out, inn, same])  # HBAR -> HBAR is never taken for a swap
+    assert m.kind == "exchanger_swap" and out.linked_tx_hash == "b" and inn.linked_tx_hash == "a"
+    assert (out.subtype, inn.subtype) == ("exchanger_swap_out", "exchanger_swap_in") and same.linked_tx_hash == ""
+
+
 def test_value_mismatch_or_long_gap_is_not_matched() -> None:
     out = ev("Avalanche", "a", T0, "AVAX", "-192", "-1623", Cls.TRANSFER, "to_eoa")
     cheap = ev("Avalanche", "b", T0 + 100, "USDC", "900", "900", Cls.TRANSFER, "from_eoa")

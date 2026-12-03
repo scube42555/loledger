@@ -1,7 +1,8 @@
 """Heuristic matching of flows the deterministic stages could not link.
 
 Events are (wallet, tx) groups. Outflows: TRANSFER out, OTHER/bridge_out, unresolved ORDER_PLACED.
-Inflows: TRANSFER in, OTHER/bridge_in, OTHER/claim. Spam, dust (< min_usd) and already linked
+Inflows: TRANSFER in, OTHER/bridge_in, OTHER/claim. Unlinked TRANSFER/exchanger_swap_in|out (set by an override)
+take part too, matched only to a different asset. Spam, dust (< min_usd) and already linked
 groups are ignored. Every (out, later in) pair inside the window gets a score in [0, 1]:
 
   value   1 - |usd_in/usd_out - expected_ratio| / value_tolerance      (fees make ratio < 1)
@@ -43,6 +44,9 @@ DEFAULTS: dict[str, Any] = {
 OUT_KINDS = {("TRANSFER", "to_eoa"), ("TRANSFER", "to_contract"), ("OTHER", "bridge_out")}
 IN_KINDS = {("TRANSFER", "from_eoa"), ("TRANSFER", "from_contract"), ("TRANSFER", "from_exchange"),
             ("OTHER", "bridge_in"), ("OTHER", "claim")}
+# known to be one side of a swap (e.g. an override for a swap service's payouts) but not yet tied to the other side:
+# still matched, only to a different asset
+SWAP_KINDS = {("TRANSFER", "exchanger_swap_out"): True, ("TRANSFER", "exchanger_swap_in"): False}
 UNRESOLVED = ("open", "spent_outside", "escrow_open")
 LIMIT = re.compile(r"for ≥([0-9.]+) (\S+)")
 
@@ -101,6 +105,8 @@ def _events(rows: list[Classified], cfg: dict[str, Any]) -> tuple[list[FlowEvent
             kind, is_out = ("bridge" if sub == "bridge_out" else "transfer"), True
         elif (c, sub) in IN_KINDS:
             kind, is_out = ("bridge" if sub == "bridge_in" else "transfer"), False
+        elif (c, sub) in SWAP_KINDS:
+            kind, is_out = "swap", SWAP_KINDS[(c, sub)]
         else:
             continue
         ev = _event(legs, wallet, h, kind, is_out, cfg, all_rows=rs)
@@ -146,7 +152,7 @@ def _score(o: FlowEvent, i: FlowEvent, cfg: dict[str, Any]) -> Match | None:
             return None
         tau = cfg["time_tau_hours"] * 3600
         if same_family:
-            if o.chain == i.chain:
+            if o.chain == i.chain or "swap" in (o.kind, i.kind):
                 return None  # same asset back on the same chain is a plain transfer pair, not evidence
             kind, kind_score = "bridge", 1.0 if (o.kind == "bridge" or i.kind == "bridge") else 0.7
         else:
