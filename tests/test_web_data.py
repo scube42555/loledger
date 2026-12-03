@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 from loledger.costbasis import Leg
 from loledger.web.data import fiat_balances
@@ -25,6 +26,7 @@ def _bare(res: object) -> object:
     d = AppData.__new__(AppData)
     d.res = res  # type: ignore[assignment]
     d.timeline, d.price_ids = {}, {}
+    d.root = Path("/nonexistent-loledger-root")  # no imported 1099s
 
     class NoPrices:  # offline: the user's own prices are used
         def daily(self, need: object, until: int) -> dict[str, list[tuple[int, float]]]:
@@ -65,8 +67,8 @@ def test_gains_plus_income_average_is_over_the_last_12_complete_months() -> None
     assert (s["first"], s["last"]) == ("2025-12", "2026-11")
     assert (s["gains"], s["income"], s["total"], s["avg"]) == (Decimal(900), Decimal(240), Decimal(1140), Decimal(95))
     assert s["this_month"] == Decimal(7) and len(s["months"]) == 12
-    assert s["all"][0] == ["2025-11", 0.0, 999.0] and s["all"][2] == ["2026-01", 1200.0, 0.0]
-    assert s["all"][3] == ["2026-02", -300.0, 0.0] and len(s["all"]) == 13
+    assert s["all"][0] == ["2025-11", 0.0, 999.0, 0.0] and s["all"][2] == ["2026-01", 1200.0, 0.0, 0.0]
+    assert s["all"][3] == ["2026-02", -300.0, 0.0, 0.0] and len(s["all"]) == 13
     assert d.income_stats("B", today=datetime(2026, 12, 2, tzinfo=UTC))["total"] == 0  # type: ignore[attr-defined]
 
 

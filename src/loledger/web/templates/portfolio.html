@@ -8,29 +8,31 @@
       <div><div class="kpi">{{ a.mv|money(cents=False) }}</div><div class="muted small"><span class="dot mv"></span>Market value</div></div>
       <div><div class="kpi">{{ a.cost|money(cents=False) }}</div><div class="muted small"><span class="dot cost"></span>Cost basis</div></div>
       <div><div class="kpi {{ 'pos' if a.mv >= a.cost else 'neg' }}">{{ (a.mv - a.cost)|money(signed=True, cents=False) }}</div><div class="muted small">Unrealized</div></div>
-      <div title="Realized gains (net of losses, as on the Tax reports page) plus crypto income (staking, validator rewards, interest, airdrops… at USD value when received), averaged over complete calendar months{{ ' (this account)' if account }}">
+      <div title="Realized gains (net of losses, as on the Tax reports page) plus crypto income (staking, validator rewards, interest, airdrops… at USD value when received){{ ' plus dividends and interest from the 1099-DIV / INT forms added on the Tax reports page' if income.has_other }}, averaged over complete calendar months{{ ' (this account)' if account }}">
         <div class="kpi" id="inc-avg">{{ income.avg|money(cents=False) }}</div>
-        <div class="muted small">Avg monthly gains + income
+        <div class="muted small">Avg monthly taxable
           <select id="inc-period" class="mini" title="Period to average over"></select>
           <a href="#" onclick="document.getElementById('income').toggleAttribute('hidden'); return false">by month ▾</a></div>
-        <div class="muted small" id="inc-split">gains {{ (income.gains / 12)|money(cents=False) }} + income {{ (income.income / 12)|money(cents=False) }} a month</div></div>
+        <div class="muted small" id="inc-split">gains {{ (income.gains / 12)|money(cents=False) }} + income {{ (income.income / 12)|money(cents=False) }}{% if income.has_other %} + dividends &amp; interest {{ (income.other / 12)|money(cents=False) }}{% endif %} a month</div></div>
     </div>
     <div id="income" class="income-box" hidden>
       <table class="t compact">
-        <thead><tr><th>Month</th><th class="r">Realized gains</th><th class="r">Income</th><th class="r">Total</th></tr></thead>
+        <thead><tr><th>Month</th><th class="r">Realized gains</th><th class="r">Crypto income</th>{% if income.has_other %}<th class="r" title="From 1099-DIV / INT: the year's total spread evenly">Dividends &amp; interest</th>{% endif %}<th class="r">Total</th></tr></thead>
         <tbody id="inc-rows">
-        {% for r in income.months|reverse %}<tr><td>{{ r.month }}</td><td class="r">{{ r.gains|money }}</td><td class="r">{{ r.income|money }}</td><td class="r">{{ r.usd|money }}</td></tr>{% endfor %}
+        {% for r in income.months|reverse %}<tr><td>{{ r.month }}</td><td class="r">{{ r.gains|money }}</td><td class="r">{{ r.income|money }}</td>{% if income.has_other %}<td class="r">{{ r.other|money }}</td>{% endif %}<td class="r">{{ r.usd|money }}</td></tr>{% endfor %}
         </tbody>
         <tfoot>
           <tr><th id="inc-total-label">12-month total</th><th class="r" id="inc-g">{{ income.gains|money }}</th>
-            <th class="r" id="inc-i">{{ income.income|money }}</th><th class="r" id="inc-total">{{ income.total|money }}</th></tr>
+            <th class="r" id="inc-i">{{ income.income|money }}</th>{% if income.has_other %}<th class="r" id="inc-o">{{ income.other|money }}</th>{% endif %}<th class="r" id="inc-total">{{ income.total|money }}</th></tr>
           <tr><th>Monthly average</th><th class="r" id="inc-ga">{{ (income.gains / 12)|money }}</th>
-            <th class="r" id="inc-ia">{{ (income.income / 12)|money }}</th><th class="r" id="inc-avg2">{{ income.avg|money }}</th></tr>
-          <tr><td class="muted" colspan="3">{{ income.this_month_label }} so far (not averaged)</td><td class="r muted">{{ income.this_month|money }}</td></tr>
+            <th class="r" id="inc-ia">{{ (income.income / 12)|money }}</th>{% if income.has_other %}<th class="r" id="inc-oa">{{ (income.other / 12)|money }}</th>{% endif %}<th class="r" id="inc-avg2">{{ income.avg|money }}</th></tr>
+          <tr><td class="muted" colspan="{{ 4 if income.has_other else 3 }}">{{ income.this_month_label }} so far (not averaged)</td><td class="r muted">{{ income.this_month|money }}</td></tr>
         </tfoot>
       </table>
       <div class="muted small">Realized gains: sale or swap value minus cost basis, booked in the month of the sale (losses
-        subtract; a swap counts even if nothing became dollars). Income: USD value at receipt. Both as on the Tax reports page;
+        subtract; a swap counts even if nothing became dollars). Income: USD value at receipt. Both as on the Tax reports page.
+        Dividends &amp; interest: the 1099-DIV / INT forms added on the Tax reports page (ordinary dividends, capital gain distributions,
+        taxable interest), each year's total spread evenly over its months{{ '; not split by account' if account }}.
         complete months only, months with nothing count as $0. Updates after each sync.</div>
     </div>
     <div class="zoom" id="zoom">
@@ -176,7 +178,7 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
 </script>
 <script>
 (() => {  // average monthly gains + income over a chosen period
-  const ALL = {{ income.all|tojson }}, sel = document.getElementById('inc-period');
+  const ALL = {{ income.all|tojson }}, OTHER = {{ income.has_other|tojson }}, sel = document.getElementById('inc-period');
   if (!ALL.length) { sel.hidden = true; return; }
   const usd = (v, c = true) => v.toLocaleString('en-US', {style: 'currency', currency: 'USD',
     minimumFractionDigits: c ? 2 : 0, maximumFractionDigits: c ? 2 : 0});
@@ -191,15 +193,17 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
   sel.innerHTML = opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('');
   const pick = () => {
     const o = opts.find(o => o[0] === sel.value) || opts[0], ms = o[2], n = ms.length;
-    const g = ms.reduce((t, r) => t + r[1], 0), i = ms.reduce((t, r) => t + r[2], 0);
-    const set = (id, v) => document.getElementById(id).textContent = v;
-    set('inc-avg', usd((g + i) / n, false));
-    set('inc-split', `gains ${usd(g / n, false)} + income ${usd(i / n, false)} a month`);
-    set('inc-g', usd(g)); set('inc-i', usd(i)); set('inc-total', usd(g + i));
-    set('inc-ga', usd(g / n)); set('inc-ia', usd(i / n)); set('inc-avg2', usd((g + i) / n));
+    const g = ms.reduce((t, r) => t + r[1], 0), i = ms.reduce((t, r) => t + r[2], 0), o = ms.reduce((t, r) => t + r[3], 0);
+    const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+    set('inc-avg', usd((g + i + o) / n, false));
+    set('inc-split', `gains ${usd(g / n, false)} + income ${usd(i / n, false)}` +
+        (OTHER ? ` + dividends & interest ${usd(o / n, false)}` : '') + ' a month');
+    set('inc-g', usd(g)); set('inc-i', usd(i)); set('inc-o', usd(o)); set('inc-total', usd(g + i + o));
+    set('inc-ga', usd(g / n)); set('inc-ia', usd(i / n)); set('inc-oa', usd(o / n)); set('inc-avg2', usd((g + i + o) / n));
     set('inc-total-label', `Total, ${ms[0][0]} to ${ms[n - 1][0]} (${n} mo)`);
     document.getElementById('inc-rows').innerHTML = [...ms].reverse()
-      .map(r => `<tr><td>${r[0]}</td><td class="r">${usd(r[1])}</td><td class="r">${usd(r[2])}</td><td class="r">${usd(r[1] + r[2])}</td></tr>`).join('');
+      .map(r => `<tr><td>${r[0]}</td><td class="r">${usd(r[1])}</td><td class="r">${usd(r[2])}</td>` +
+           (OTHER ? `<td class="r">${usd(r[3])}</td>` : '') + `<td class="r">${usd(r[1] + r[2] + r[3])}</td></tr>`).join('');
     localStorage.setItem('incomePeriod', sel.value);
   };
   const saved = localStorage.getItem('incomePeriod');

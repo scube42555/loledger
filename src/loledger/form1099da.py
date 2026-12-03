@@ -385,7 +385,19 @@ def reconcile(form: Form, lines: list[Any]) -> dict[str, Any]:
                 break
     gs = sorted(groups.values(), key=lambda g: (g.day, g.asset))
     both = [g for g in gs if g.rows and g.lines and g.qty_ok]
-    return {"groups": gs, "matched": sum(len(g.rows) for g in both),
+
+    def part(status: str, amount: Any) -> dict[str, Any]:
+        sel = [g for g in gs if g.status == status]
+        return {"days": len(sel), "rows": sum(len(g.rows) for g in sel), "lines": sum(len(g.lines) for g in sel),
+                "amount": sum((amount(g) for g in sel), D0), "groups": sel}
+
+    # how the two proceeds totals differ, in parts that add up to (reported - ours) exactly
+    breakdown = {"only_ours": part("only_ours", lambda g: -g.our_proceeds),  # sales the form doesn't list
+                 "only_form": part("only_form", lambda g: g.da_proceeds),  # rows we have no sale for
+                 "units_differ": part("units_differ", lambda g: g.da_proceeds - g.our_proceeds),
+                 "proceeds_differ": part("proceeds_differ", lambda g: g.proceeds_diff or D0),
+                 "rounding": part("match", lambda g: g.proceeds_diff or D0)}  # under $1 a day
+    return {"groups": gs, "matched": sum(len(g.rows) for g in both), "breakdown": breakdown,
             "days_matched": sum(1 for g in gs if g.status == "match"),
             "unmatched_rows": [r for g in gs if g.status in ("only_form", "units_differ") for r in g.rows],
             "unreported_lines": [ln for g in gs if g.status == "only_ours" for ln in g.lines],

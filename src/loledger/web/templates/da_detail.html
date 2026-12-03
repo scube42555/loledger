@@ -20,6 +20,32 @@
     <div><div class="kpi {{ 'neg' if r.big_diffs else 'pos' }}">{{ r.big_diffs|length }}</div><div class="muted small">Days differing (units, or proceeds by ≥ $1)</div></div>
   </div>
   <div class="muted small">Brokers list each lot sold as its own row; your Form 8949 combines the lots of one sale, so the two are compared per asset per day. Click a day to see its rows.</div>
+  {% set diff = r.reported_proceeds - r.our_proceeds %}{% set b = r.breakdown %}
+  <h3 class="sub">Why the totals differ</h3>
+  {% if diff|abs < 0.005 %}<p class="pos">The 1099-DA and your records have the same total proceeds.</p>{% else %}
+  <p>The 1099-DA's proceeds are <b>{{ diff|abs|money }} {{ 'lower' if diff < 0 else 'higher' }}</b> than yours. All of it comes from:</p>
+  <table class="t compact" style="max-width:820px">
+    {% if b.only_ours.days %}<tr><td>{% for g in b.only_ours.groups %}{{ g.day }} {{ g.asset }}{{ ', ' if not loop.last }}{% endfor %}:
+        <b>{{ b.only_ours.lines }} sale{{ 's' if b.only_ours.lines != 1 }} the 1099-DA doesn't list</b>
+        <div class="muted small">Correctly on Form 8949 box I/L ("not reported to you on Form 1099-DA"), with your own proceeds. Brokers may
+          leave out some sales, e.g. small stablecoin sales; nothing to fix.</div></td>
+      <td class="r">{{ b.only_ours.amount|money(signed=True) }}</td></tr>{% endif %}
+    {% if b.only_form.days %}<tr><td><b>{{ b.only_form.rows }} 1099-DA row{{ 's' if b.only_form.rows != 1 }} with no sale in your records</b> ({{ b.only_form.days }} day{{ 's' if b.only_form.days != 1 }})
+        <div class="muted small">A sale missing from your data (sync the account), or one booked on a different date. Look for "not in our records" below.</div></td>
+      <td class="r">{{ b.only_form.amount|money(signed=True) }}</td></tr>{% endif %}
+    {% if b.units_differ.days %}<tr><td><b>{{ b.units_differ.days }} day{{ 's' if b.units_differ.days != 1 }} where the units differ</b>
+        <div class="muted small">The amounts sold don't agree (more than 0.5%): those days keep your own proceeds. Look for "units differ" below.</div></td>
+      <td class="r">{{ b.units_differ.amount|money(signed=True) }}</td></tr>{% endif %}
+    {% if b.proceeds_differ.days %}<tr><td>{% for g in b.proceeds_differ.groups %}{{ g.day }} {{ g.asset }}{{ ', ' if not loop.last }}{% endfor %}:
+        <b>same units, proceeds differ by $1 or more</b>
+        <div class="muted small">Usually the broker's price or fee treatment. {% if proceeds == '1099da' %}Form 8949 uses the 1099-DA's proceeds for these
+          (the "1099-DA reported" setting), so they match what the IRS was told.{% else %}Form 8949 uses your own proceeds (the "Your records"
+          setting); "1099-DA reported" would use the broker's.{% endif %}</div></td>
+      <td class="r">{{ b.proceeds_differ.amount|money(signed=True) }}</td></tr>{% endif %}
+    {% if b.rounding.amount|abs >= 0.005 %}<tr><td>Under $1 on each of {{ b.rounding.days }} matching days <span class="muted small">(rounding)</span></td>
+      <td class="r">{{ b.rounding.amount|money(signed=True) }}</td></tr>{% endif %}
+    <tr><th>Total difference (1099-DA − yours)</th><th class="r">{{ diff|money(signed=True) }}</th></tr>
+  </table>{% endif %}
 </section>
 <section class="card">
   <h3>Sales by day</h3>

@@ -36,6 +36,10 @@ def test_reconcile_compares_per_asset_per_day() -> None:
                   ("ETH", "2025-03-01"): "units_differ", ("SOL", "2025-03-05"): "only_ours"}
     assert r["matched"] == 2 and [x.asset for x in r["unmatched_rows"]] == ["ETH"]
     assert [ln.asset for ln in r["unreported_lines"]] == ["SOL"]
+    b = r["breakdown"]  # every part of the difference, adding up exactly
+    assert (b["only_ours"]["amount"], b["units_differ"]["amount"], b["rounding"]["amount"]) == (
+        Decimal(-150), Decimal(-2500), Decimal("0.39"))
+    assert sum((v["amount"] for v in b.values()), Decimal(0)) == r["reported_proceeds"] - r["our_proceeds"]
 
 
 def test_reconcile_sums_lot_rows_of_one_sale() -> None:

@@ -180,8 +180,8 @@ The web app has four pages:
 - **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account, and the NFTs
   you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded. The value chart zooms to 1D, 1W, 1M,
   6M, 1Y, all time or a custom range, and ◀ ▶ (or the arrow keys) step to the previous / next range of the same length (prices are kept in `data/price_history.sqlite`: daily for good, hourly for
-  the last 8 days, so each is fetched once). "Avg monthly gains + income" averages what is taxable from crypto: realized gains (net of losses, as on the
-  Tax reports page) plus income (USD at receipt), over complete months: the last 12, 24 or 36, a calendar year, or
+  the last 8 days, so each is fetched once). "Avg monthly taxable" averages realized gains (net of losses, as on the Tax reports page) plus crypto income
+  (USD at receipt) plus dividends and interest from any 1099-DIV / 1099-INT added on the Tax reports page, over complete months: the last 12, 24 or 36, a calendar year, or
   all time (picked next to it, remembered); "by month" lists each month. Loss carryovers aren't applied.
 - **Accounts:** wallets grouped by chain, with value per wallet. You can add a wallet (it is appended to
   `addresses.csv`), re-sync one wallet, or re-sync everything. A sync runs the same `loledger` commands as
@@ -205,7 +205,11 @@ The web app has four pages:
 - **Tax reports:** opens the last year you viewed, or the most recent one. ←/→ (buttons or arrow keys)
   switch years. Each year shows its summary, the Form 8949 summary totals, the downloads (IRS PDFs,
   TaxAct/TurboTax files, summary totals, CSV reports), and its Form 1099-DA section, where you add the
-  forms your exchanges send and reconcile them against your records. A year whose return isn't due yet also
+  forms your exchanges send and reconcile them against your records. Its "Dividends & interest" section takes
+  your bank's or broker's 1099-DIV / 1099-INT (upload the PDF, even a consolidated 1099, or drop it into
+  `exports/tax_docs/`, one subfolder per payer, e.g. `exports/tax_docs/Ally Invest/`: the boxes are read for you to
+  check; or type them in); they're kept in `data/tax_docs/` and counted in the Portfolio's monthly average and
+  the estimate's qualified dividends. A year whose return isn't due yet also
   gets an estimated federal tax table. It shows the extra tax the year's crypto adds (after the loss carryover)
   for married filing jointly, married filing separately and single, with your other taxable income at the start
   of each bracket. With `state: SC` in `tax_profile.yaml` it adds the South Carolina tax too (Act 110 rules

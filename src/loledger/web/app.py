@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 
-from .. import form1099da, taxestimate
+from .. import form1099da, taxdocs, taxestimate
 from ..config import GIFT_LABEL, display_address, norm_address
 from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
@@ -98,6 +98,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             tax.append({"year": y, "gains": s["total"], "income": s["income"], "carry_in": sum(s["carry_in"]),
                         "deducted": s["deducted"], "carry_out": sum(s["carry_out"])})
         held, n_spam = nft.held(root / "classified.csv", data.settings, account)
+        taxdocs.scan_folder(root)  # 1099-DIV / INT PDFs dropped into exports/tax_docs/
         return render_template("portfolio.html", a=a, account=account, accounts=data.accounts(), tax=tax,
                                show_all=request.args.get("all") == "1", nfts=held, nft_spam=n_spam,
                                income=data.income_stats(account))
@@ -394,8 +395,11 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         if not taxestimate.show_for(year):
             return None
         inp = taxestimate.load_inputs(year)
-        return taxestimate.estimate(data.tax_year(year), qdiv=inp.get("qualified_dividends", Decimal(0)),
-                                    other_income=inp.get("other_income"))
+        qdiv = inp.get("qualified_dividends")
+        if qdiv is None:  # not entered: the imported 1099-DIVs' qualified dividends + capital gain distributions
+            t = taxdocs.year_totals(taxdocs.load(root, year))
+            qdiv = t["qualified_dividends"] + t["capital_gain_distributions"]
+        return taxestimate.estimate(data.tax_year(year), qdiv=qdiv, other_income=inp.get("other_income"))
 
     @app.get("/tax/<int:year>")
     def tax(year: int) -> Any:
@@ -407,8 +411,12 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         ys = sorted(data.years())
         i = ys.index(year)
         prev_y, next_y = (ys[i - 1] if i > 0 else None), (ys[i + 1] if i + 1 < len(ys) else None)
+        found = taxdocs.scan_folder(root)  # PDFs dropped into exports/tax_docs/
+        docs = taxdocs.load(root, year)
         resp = app.make_response(render_template(
             "tax.html", s=s, cats=CATEGORIES, exports=EXPORTS, tabs=tabs, forms=forms, prev_y=prev_y, next_y=next_y,
+            docs=docs, doc_totals=taxdocs.year_totals(docs), found=found,
+            qdiv_entered="qualified_dividends" in taxestimate.load_inputs(year),
             proceeds=data.profile.proceeds, boxes=box_summary(data.tax_year(year)),
             est=_estimate(year),
             statuses=taxestimate.STATUSES,
@@ -445,6 +453,53 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         taxestimate.save_input(year, "qualified_dividends", qdiv)
         taxestimate.save_input(year, "other_income", other)
         return redirect(url_for("tax", year=year) + "#estimate")
+
+    # -- other tax documents: 1099-DIV / 1099-INT (from the tax report page of their year) -------------
+    def _doc(year: int, doc_id: str) -> taxdocs.TaxDoc:
+        doc = taxdocs.get(root, year, doc_id) if re.fullmatch(r"[0-9a-f]{12}", doc_id) else None
+        if doc is None:
+            abort(404)
+        return doc
+
+    @app.post("/tax/<int:year>/docs")
+    def doc_add(year: int) -> Any:
+        f = request.files.get("file")
+        payer = request.form.get("payer", "")
+        try:
+            doc = (taxdocs.import_pdf(root, year, payer, f.filename or "1099.pdf", f.read()) if f and f.filename
+                   else taxdocs.new_manual(root, year, payer))
+        except Exception as e:  # unreadable PDF: say so
+            return render_template("message.html", title="Could not read this PDF", message=str(e)), 400
+        return redirect(url_for("doc_edit", year=year, doc_id=doc.id))
+
+    @app.get("/tax/<int:year>/docs/<doc_id>")
+    def doc_edit(year: int, doc_id: str, error: str = "") -> str:
+        return render_template("taxdoc.html", doc=_doc(year, doc_id), boxes=taxdocs.BOXES, error=error)
+
+    @app.post("/tax/<int:year>/docs/<doc_id>")
+    def doc_save(year: int, doc_id: str) -> Any:
+        doc = _doc(year, doc_id)
+        doc.payer = request.form.get("payer", doc.payer).strip() or doc.payer
+        bad = taxdocs.set_boxes(doc, request.form.to_dict())
+        if bad:
+            return doc_edit(year, doc_id, error="Not a dollar amount: " + ", ".join(bad)), 400
+        doc.notes = []  # checked by the user
+        taxdocs.save(root, doc)
+        return redirect(url_for("tax", year=year) + "#docs")
+
+    @app.get("/tax/<int:year>/docs/<doc_id>/pdf")
+    def doc_pdf(year: int, doc_id: str) -> Response:
+        _doc(year, doc_id)
+        path = (root / taxdocs.DATA_DIR / str(year)).resolve()
+        if not (path / f"{doc_id}.pdf").exists():
+            abort(404)
+        return send_from_directory(path, f"{doc_id}.pdf", mimetype="application/pdf")
+
+    @app.post("/tax/<int:year>/docs/<doc_id>/delete")
+    def doc_delete(year: int, doc_id: str) -> Any:
+        _doc(year, doc_id)
+        taxdocs.delete(root, year, doc_id)
+        return redirect(url_for("tax", year=year) + "#docs")
 
     # -- transactions -----------------------------------------------------------------------------
     @app.get("/transactions")
@@ -507,7 +562,8 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         if form is None:
             abort(404)
         r = form1099da.reconcile(form, data.tax_year(year).lines) if year in data.years() else None
-        return render_template("da_detail.html", form=form, r=r, label=account_label(form.account, {}))
+        return render_template("da_detail.html", form=form, r=r, label=account_label(form.account, {}),
+                               proceeds=data.profile.proceeds)
 
     @app.post("/1099-da/<int:year>/<form_id>/delete")
     def da_delete(year: int, form_id: str) -> Any:

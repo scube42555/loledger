@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.payer }} 1099 {{ doc.year }}{% endblock %}
+{% block body %}
+<div class="head-row"><h1>{{ doc.payer }} · {{ doc.year }}</h1>
+  <span class="muted">{% if doc.filename %}{{ doc.filename }} · <a href="{{ url_for('doc_pdf', year=doc.year, doc_id=doc.id) }}" target="_blank" rel="noopener">open the PDF ↗</a> · {% endif %}added {{ doc.imported }} UTC</span>
+  <a class="btn ghost right" href="{{ url_for('tax', year=doc.year) }}#docs">← {{ doc.year }} tax report</a></div>
+{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+{% for n in doc.notes %}<div class="notice">{{ n }}</div>{% endfor %}
+<form method="post" action="{{ url_for('doc_save', year=doc.year, doc_id=doc.id) }}">
+  <section class="card">
+    <p class="muted small">{% if doc.filename %}These boxes were read from the PDF: compare them with the form, correct anything wrong, then save.
+      {% else %}Type the amounts from the form. {% endif %}Leave a box blank if the form leaves it blank; amounts in dollars, e.g. 1,234.56.</p>
+    <label class="stack" style="max-width:24em">Payer<input class="input" name="payer" value="{{ doc.payer }}" required></label>
+    <div class="grid-2">
+    {% for form, bx in boxes.items() %}
+      <div>
+        <h3>Form {{ form }}</h3>
+        <table class="t compact">
+          {% for box, label, _ in bx %}
+          <tr><td style="width:3em"><b>{{ box }}</b></td><td>{{ label }}</td>
+            <td class="r"><input class="input r" name="{{ form }}:{{ box }}" inputmode="decimal" style="width:9em" placeholder="—"
+                value="{{ doc.forms.get(form, {}).get(box, '') }}"></td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    {% endfor %}
+    </div>
+    <div style="margin-top:12px"><button class="btn primary">Save</button>
+      <a class="btn ghost" href="{{ url_for('tax', year=doc.year) }}#docs">Cancel</a></div>
+  </section>
+</form>
+{% endblock %}

@@ -116,7 +116,9 @@ After classification:
   once into `data/irs_forms/`). Values are printed as a text layer and the form fields are removed, except
   boxes left empty (`keep` in `_fill_pages`): those stay fillable, so the user can complete the PDF in a viewer.
   The Form 8949 name/SSN header is a single field shared by every page.
-- `form1099da.py`: 1099-DA import and reconciliation (stored in `data/1099da/`).
+- `form1099da.py`: 1099-DA import and reconciliation (stored in `data/1099da/`). `reconcile()["breakdown"]` splits
+  the proceeds difference into parts that add up exactly (sales the form doesn't list, rows we lack, units differ,
+  proceeds differ, sub-$1 rounding); the tax page and the 1099-DA page show it.
 - `pdfforms.py`: generic fillable-PDF filling (`fill`), overlay for forms without fields (SCDOR), and
   `assemble` for mailing packets. `assemble` flattens filled values with qpdf and draws multi-line boxes itself,
   word-wrapped (qpdf would cut them to one line). Boxes left empty stay fillable, named `<part>-<field>`.
@@ -148,9 +150,10 @@ After classification:
     running sync's write lock never blocks it): daily prices kept for good, and hourly prices for the last
     `HOURLY_DAYS` (older hours deleted), used by ranges of up to a week that lie within that window (1D, 1W). A
     week-or-less range further back gets hourly prices fetched for that view only (`PriceHistory.hourly_past`).
-    The last point uses live prices. "Avg monthly gains + income" = `AppData.income_stats`: realized gains from the tax years' Form 8949 lines
-    (so they follow the proceeds choice, futures P&L included) plus income rows, by month (last 12 complete months;
-    `all` = every complete month as [month, gains, income], averaged on the page over the period picked).
+    The last point uses live prices. "Avg monthly taxable" = `AppData.income_stats`: realized gains from the tax years' Form 8949 lines
+    (so they follow the proceeds choice, futures P&L included) plus income rows plus imported 1099-DIV/INT (all
+    accounts only), by month (last 12 complete months; `all` = every complete month as [month, gains, income,
+    dividends + interest], averaged on the page over the period picked).
     Cards link to the token on the chain's explorer (`explorer_web`/nft/<contract>/<id>); the metadata's own link
     shows only when not on a retired site (`nfts.DEAD_HOSTS`: POAP's token pages now redirect to poap.xyz).
   - **Accounts:** `/accounts`, backed by `web/accounts.py`. Wallets are grouped by chain (largest balance first) and read straight
@@ -196,6 +199,17 @@ After classification:
     dropdowns; date range, USD value, search, spam), 100 per page. Subtype wins over the generic transfer
     classes in `kind_of` (bridges -> Bridge, swap-service legs -> Trade).
     `/transactions.csv` downloads the filtered set, one row per leg. Built once per load (`AppData.transactions`).
+  - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
+    on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
+    within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the
+    box number, "490.961a-"; two forms printed side by side are cut into columns at the widest gap between their
+    headers; text that comes out a word per line is re-read in pypdf's layout mode); the user checks the boxes on the
+    edit page. Stored in `data/tax_docs/<year>/` with the
+    PDF. PDFs dropped into `exports/tax_docs/` are added by `scan_folder` (on tax and portfolio page loads) to the
+    year printed on them, payer = subfolder (else file) name, once per content hash; files that aren't a DIV/INT, have
+    no year, or were removed in the app are remembered in `data/tax_docs/ignored.json` (the first two tagged with
+    `PARSER`: bump it when the parser learns a layout, and they're read again). They feed the Portfolio's monthly taxable average (`taxable`: 1a + 2a + INT 1 + 3, a year spread over its
+    months) and, unless entered by hand, the estimate's qualified dividends (1b + 2a). Not on any generated IRS form.
   - **Tax reports:** `/tax` redirects to the last year viewed (the `tax_year` cookie) or else the most recent
     year. `/tax/<year>` has ←/→ buttons and arrow-key navigation, the export dialog, the Form 8949 summary
     totals, and the year's Form 1099-DA section (add, reconcile, remove). `/1099-da` only redirects there.

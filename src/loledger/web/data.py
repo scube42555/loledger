@@ -18,6 +18,7 @@ from ..config import display_address, load_settings, norm_address
 from ..costbasis import FIAT, Disposal, Engine, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
+from .. import taxdocs
 from ..taxforms import EXPORTS, Profile, TaxYear, build_year, carryover_out, year_notes
 from .pricehist import HOURLY_DAYS, PriceHistory
 
@@ -486,10 +487,11 @@ class AppData:
 
     # -- income ------------------------------------------------------------------------------------
     def income_stats(self, account: str = "", today: datetime | None = None) -> dict[str, Any]:
-        """Realized gains (Form 8949 lines, as on the Tax page: net of losses, futures P&L included) plus crypto income
-        (USD at receipt), by calendar month. avg/total/months: the last 12 complete months; "all": every complete
-        month since the first one with either, as [month, gains, income] (the page averages over the period picked).
-        account: one engine account, or all."""
+        """What is taxable, by calendar month: realized gains (Form 8949 lines, as on the Tax page: net of losses,
+        futures P&L included), crypto income (USD at receipt) and, for all accounts, dividends and interest from
+        imported 1099-DIV / 1099-INT (taxdocs: a year's total spread evenly over its months). avg/total/months: the
+        last 12 complete months; "all": every complete month since the first with any, as [month, gains, income,
+        dividends + interest] (the page averages over the period picked). account: one engine account, or all."""
         today = today or datetime.now(UTC)
         gains: dict[str, Decimal] = defaultdict(Decimal)
         income: dict[str, Decimal] = defaultdict(Decimal)
@@ -501,22 +503,31 @@ class AppData:
             for x in ty.income_rows:
                 if not account or x.acct == account:
                     income[datetime.fromtimestamp(x.ts, UTC).strftime("%Y-%m")] += x.usd
+        other: dict[str, Decimal] = defaultdict(Decimal)
+        if not account:
+            for doc in taxdocs.load(self.root):
+                for mm in range(1, 13):
+                    other[f"{doc.year:04d}-{mm:02d}"] += doc.taxable / 12
         y, m = today.year, today.month
         cur = y * 12 + m - 1
 
         def label(k: int) -> str:
             return f"{k // 12:04d}-{k % 12 + 1:02d}"
 
-        start = min((int(k[:4]) * 12 + int(k[5:]) - 1 for k in (*gains, *income)), default=cur)
-        every = [[label(k), float(gains.get(label(k), D0)), float(income.get(label(k), D0))] for k in range(start, cur)]
+        start = min((int(k[:4]) * 12 + int(k[5:]) - 1 for k in (*gains, *income) if k < label(cur)), default=cur)
+        every = [[label(k), float(gains.get(label(k), D0)), float(income.get(label(k), D0)),
+                  float(other.get(label(k), D0))] for k in range(start, cur)]
         months = [label(k) for k in range(cur - 12, cur)]
         rows: list[dict[str, Any]] = [{"month": mo, "gains": gains.get(mo, D0), "income": income.get(mo, D0),
-                                       "usd": gains.get(mo, D0) + income.get(mo, D0)} for mo in months]
+                                       "other": other.get(mo, D0),
+                                       "usd": gains.get(mo, D0) + income.get(mo, D0) + other.get(mo, D0)}
+                                      for mo in months]
         g12 = sum((gains.get(mo, D0) for mo in months), D0)
         i12 = sum((income.get(mo, D0) for mo in months), D0)
+        o12 = sum((other.get(mo, D0) for mo in months), D0)
         now = today.strftime("%Y-%m")
-        return {"avg": (g12 + i12) / 12, "total": g12 + i12, "gains": g12, "income": i12, "months": rows,
-                "first": months[0], "last": months[-1], "all": every,
+        return {"avg": (g12 + i12 + o12) / 12, "total": g12 + i12 + o12, "gains": g12, "income": i12, "other": o12,
+                "months": rows, "first": months[0], "last": months[-1], "all": every, "has_other": bool(other),
                 "this_month": gains.get(now, D0) + income.get(now, D0), "this_month_label": now}
 
     # -- tax years --------------------------------------------------------------------------------
