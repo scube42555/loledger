@@ -486,24 +486,38 @@ class AppData:
 
     # -- income ------------------------------------------------------------------------------------
     def income_stats(self, account: str = "", today: datetime | None = None) -> dict[str, Any]:
-        """Crypto income (USD at receipt) by calendar month: the average of the last 12 complete months, this year's
-        complete months, and the month so far. account: one engine account, or all."""
+        """Realized gains (Form 8949 lines, as on the Tax page: net of losses, futures P&L included) plus crypto income
+        (USD at receipt), by calendar month. avg/total/months: the last 12 complete months; "all": every complete
+        month since the first one with either, as [month, gains, income] (the page averages over the period picked).
+        account: one engine account, or all."""
         today = today or datetime.now(UTC)
-        by_month: dict[str, Decimal] = defaultdict(Decimal)
-        for x in self.res.income:
-            if not account or x.acct == account:
-                by_month[datetime.fromtimestamp(x.ts, UTC).strftime("%Y-%m")] += x.usd
+        gains: dict[str, Decimal] = defaultdict(Decimal)
+        income: dict[str, Decimal] = defaultdict(Decimal)
+        for y in self.years():
+            ty = self.tax_year(y)
+            for ln in ty.lines:
+                if not account or ln.account == account:
+                    gains[datetime.fromtimestamp(ln.sold_ts, UTC).strftime("%Y-%m")] += ln.gain
+            for x in ty.income_rows:
+                if not account or x.acct == account:
+                    income[datetime.fromtimestamp(x.ts, UTC).strftime("%Y-%m")] += x.usd
         y, m = today.year, today.month
-        months = []  # last 12 complete months, oldest first
-        for k in range(12, 0, -1):
-            yy, mm = (y * 12 + m - 1 - k) // 12, (y * 12 + m - 1 - k) % 12 + 1
-            months.append(f"{yy:04d}-{mm:02d}")
-        rows: list[dict[str, Any]] = [{"month": mo, "usd": by_month.get(mo, D0)} for mo in months]
-        total = sum((by_month.get(mo, D0) for mo in months), D0)
-        ytd = [by_month.get(mo, D0) for mo in months if mo.startswith(f"{y:04d}-")]
-        return {"avg": total / 12, "total": total, "months": rows, "first": months[0], "last": months[-1],
-                "ytd_avg": sum(ytd, D0) / len(ytd) if ytd else None, "ytd_months": len(ytd),
-                "this_month": by_month.get(today.strftime("%Y-%m"), D0), "this_month_label": today.strftime("%Y-%m")}
+        cur = y * 12 + m - 1
+
+        def label(k: int) -> str:
+            return f"{k // 12:04d}-{k % 12 + 1:02d}"
+
+        start = min((int(k[:4]) * 12 + int(k[5:]) - 1 for k in (*gains, *income)), default=cur)
+        every = [[label(k), float(gains.get(label(k), D0)), float(income.get(label(k), D0))] for k in range(start, cur)]
+        months = [label(k) for k in range(cur - 12, cur)]
+        rows: list[dict[str, Any]] = [{"month": mo, "gains": gains.get(mo, D0), "income": income.get(mo, D0),
+                                       "usd": gains.get(mo, D0) + income.get(mo, D0)} for mo in months]
+        g12 = sum((gains.get(mo, D0) for mo in months), D0)
+        i12 = sum((income.get(mo, D0) for mo in months), D0)
+        now = today.strftime("%Y-%m")
+        return {"avg": (g12 + i12) / 12, "total": g12 + i12, "gains": g12, "income": i12, "months": rows,
+                "first": months[0], "last": months[-1], "all": every,
+                "this_month": gains.get(now, D0) + income.get(now, D0), "this_month_label": now}
 
     # -- tax years --------------------------------------------------------------------------------
     def years(self) -> list[int]:

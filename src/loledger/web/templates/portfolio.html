@@ -8,24 +8,30 @@
       <div><div class="kpi">{{ a.mv|money(cents=False) }}</div><div class="muted small"><span class="dot mv"></span>Market value</div></div>
       <div><div class="kpi">{{ a.cost|money(cents=False) }}</div><div class="muted small"><span class="dot cost"></span>Cost basis</div></div>
       <div><div class="kpi {{ 'pos' if a.mv >= a.cost else 'neg' }}">{{ (a.mv - a.cost)|money(signed=True, cents=False) }}</div><div class="muted small">Unrealized</div></div>
-      <div title="Crypto income (staking, validator rewards, interest, airdrops…) at its USD value when received, averaged over the 12 complete months {{ income.first }} to {{ income.last }}{{ ' (this account)' if account }}">
-        <div class="kpi">{{ income.avg|money(cents=False) }}</div>
-        <div class="muted small">Avg monthly income <a href="#" onclick="document.getElementById('income').toggleAttribute('hidden'); return false">(12 mo ▾)</a></div></div>
+      <div title="Realized gains (net of losses, as on the Tax reports page) plus crypto income (staking, validator rewards, interest, airdrops… at USD value when received), averaged over complete calendar months{{ ' (this account)' if account }}">
+        <div class="kpi" id="inc-avg">{{ income.avg|money(cents=False) }}</div>
+        <div class="muted small">Avg monthly gains + income
+          <select id="inc-period" class="mini" title="Period to average over"></select>
+          <a href="#" onclick="document.getElementById('income').toggleAttribute('hidden'); return false">by month ▾</a></div>
+        <div class="muted small" id="inc-split">gains {{ (income.gains / 12)|money(cents=False) }} + income {{ (income.income / 12)|money(cents=False) }} a month</div></div>
     </div>
     <div id="income" class="income-box" hidden>
       <table class="t compact">
-        <thead><tr><th>Month</th><th class="r">Income</th></tr></thead>
-        <tbody>
-        {% for r in income.months|reverse %}<tr><td>{{ r.month }}</td><td class="r">{{ r.usd|money }}</td></tr>{% endfor %}
+        <thead><tr><th>Month</th><th class="r">Realized gains</th><th class="r">Income</th><th class="r">Total</th></tr></thead>
+        <tbody id="inc-rows">
+        {% for r in income.months|reverse %}<tr><td>{{ r.month }}</td><td class="r">{{ r.gains|money }}</td><td class="r">{{ r.income|money }}</td><td class="r">{{ r.usd|money }}</td></tr>{% endfor %}
         </tbody>
         <tfoot>
-          <tr><th>12-month total</th><th class="r">{{ income.total|money }}</th></tr>
-          <tr><th>Monthly average</th><th class="r">{{ income.avg|money }}</th></tr>
-          {% if income.ytd_avg is not none %}<tr><td>{{ income.last[:4] }} average ({{ income.ytd_months }} month{{ 's' if income.ytd_months != 1 }})</td><td class="r">{{ income.ytd_avg|money }}</td></tr>{% endif %}
-          <tr><td class="muted">{{ income.this_month_label }} so far</td><td class="r muted">{{ income.this_month|money }}</td></tr>
+          <tr><th id="inc-total-label">12-month total</th><th class="r" id="inc-g">{{ income.gains|money }}</th>
+            <th class="r" id="inc-i">{{ income.income|money }}</th><th class="r" id="inc-total">{{ income.total|money }}</th></tr>
+          <tr><th>Monthly average</th><th class="r" id="inc-ga">{{ (income.gains / 12)|money }}</th>
+            <th class="r" id="inc-ia">{{ (income.income / 12)|money }}</th><th class="r" id="inc-avg2">{{ income.avg|money }}</th></tr>
+          <tr><td class="muted" colspan="3">{{ income.this_month_label }} so far (not averaged)</td><td class="r muted">{{ income.this_month|money }}</td></tr>
         </tfoot>
       </table>
-      <div class="muted small">USD value at receipt, as booked for taxes (see the Tax reports page for categories). Updates after each sync.</div>
+      <div class="muted small">Realized gains: sale or swap value minus cost basis, booked in the month of the sale (losses
+        subtract; a swap counts even if nothing became dollars). Income: USD value at receipt. Both as on the Tax reports page;
+        complete months only, months with nothing count as $0. Updates after each sync.</div>
     </div>
     <div class="zoom" id="zoom">
       {% for k, lab in [('1d','1D'),('1w','1W'),('1m','1M'),('6m','6M'),('1y','1Y'),('all','All')] %}
@@ -169,6 +175,38 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
 });
 </script>
 <script>
+(() => {  // average monthly gains + income over a chosen period
+  const ALL = {{ income.all|tojson }}, sel = document.getElementById('inc-period');
+  if (!ALL.length) { sel.hidden = true; return; }
+  const usd = (v, c = true) => v.toLocaleString('en-US', {style: 'currency', currency: 'USD',
+    minimumFractionDigits: c ? 2 : 0, maximumFractionDigits: c ? 2 : 0});
+  const opts = [];
+  for (const n of [12, 24, 36]) if (ALL.length >= n) opts.push([`${n}`, `last ${n} months`, ALL.slice(-n)]);
+  const years = [...new Set(ALL.map(r => r[0].slice(0, 4)))].reverse();
+  for (const y of years) {
+    const ms = ALL.filter(r => r[0].startsWith(y));
+    opts.push([y, ms.length < 12 ? `${y} (${ms.length} mo)` : y, ms]);
+  }
+  opts.push(['all', `all time (${ALL.length} mo, since ${ALL[0][0]})`, ALL]);
+  sel.innerHTML = opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('');
+  const pick = () => {
+    const o = opts.find(o => o[0] === sel.value) || opts[0], ms = o[2], n = ms.length;
+    const g = ms.reduce((t, r) => t + r[1], 0), i = ms.reduce((t, r) => t + r[2], 0);
+    const set = (id, v) => document.getElementById(id).textContent = v;
+    set('inc-avg', usd((g + i) / n, false));
+    set('inc-split', `gains ${usd(g / n, false)} + income ${usd(i / n, false)} a month`);
+    set('inc-g', usd(g)); set('inc-i', usd(i)); set('inc-total', usd(g + i));
+    set('inc-ga', usd(g / n)); set('inc-ia', usd(i / n)); set('inc-avg2', usd((g + i) / n));
+    set('inc-total-label', `Total, ${ms[0][0]} to ${ms[n - 1][0]} (${n} mo)`);
+    document.getElementById('inc-rows').innerHTML = [...ms].reverse()
+      .map(r => `<tr><td>${r[0]}</td><td class="r">${usd(r[1])}</td><td class="r">${usd(r[2])}</td><td class="r">${usd(r[1] + r[2])}</td></tr>`).join('');
+    localStorage.setItem('incomePeriod', sel.value);
+  };
+  const saved = localStorage.getItem('incomePeriod');
+  sel.value = opts.some(o => o[0] === saved) ? saved : opts[0][0];
+  sel.onchange = pick;
+  pick();
+})();
 let chart = null, req = 0, win = null;  // win: the window shown, {start, end} in unix seconds; null = all time
 const SPAN = {'1d': 86400, '1w': 7 * 86400, '1m': 30 * 86400, '6m': 182 * 86400, '1y': 365 * 86400};
 const nowS = () => Math.floor(Date.now() / 1000);

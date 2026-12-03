@@ -180,7 +180,9 @@ The web app has four pages:
 - **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account, and the NFTs
   you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded. The value chart zooms to 1D, 1W, 1M,
   6M, 1Y, all time or a custom range, and ◀ ▶ (or the arrow keys) step to the previous / next range of the same length (prices are kept in `data/price_history.sqlite`: daily for good, hourly for
-  the last 8 days, so each is fetched once). "Avg monthly income" is the last 12 complete months' crypto income (USD at receipt); click it for each month.
+  the last 8 days, so each is fetched once). "Avg monthly gains + income" averages what is taxable from crypto: realized gains (net of losses, as on the
+  Tax reports page) plus income (USD at receipt), over complete months: the last 12, 24 or 36, a calendar year, or
+  all time (picked next to it, remembered); "by month" lists each month. Loss carryovers aren't applied.
 - **Accounts:** wallets grouped by chain, with value per wallet. You can add a wallet (it is appended to
   `addresses.csv`), re-sync one wallet, or re-sync everything. A sync runs the same `loledger` commands as
   above and shows their output live (every line; "open full log" shows it as text, and the last sync's log is

@@ -148,7 +148,9 @@ After classification:
     running sync's write lock never blocks it): daily prices kept for good, and hourly prices for the last
     `HOURLY_DAYS` (older hours deleted), used by ranges of up to a week that lie within that window (1D, 1W). A
     week-or-less range further back gets hourly prices fetched for that view only (`PriceHistory.hourly_past`).
-    The last point uses live prices. "Avg monthly income" = `AppData.income_stats` (last 12 complete months).
+    The last point uses live prices. "Avg monthly gains + income" = `AppData.income_stats`: realized gains from the tax years' Form 8949 lines
+    (so they follow the proceeds choice, futures P&L included) plus income rows, by month (last 12 complete months;
+    `all` = every complete month as [month, gains, income], averaged on the page over the period picked).
     Cards link to the token on the chain's explorer (`explorer_web`/nft/<contract>/<id>); the metadata's own link
     shows only when not on a retired site (`nfts.DEAD_HOSTS`: POAP's token pages now redirect to poap.xyz).
   - **Accounts:** `/accounts`, backed by `web/accounts.py`. Wallets are grouped by chain (largest balance first) and read straight

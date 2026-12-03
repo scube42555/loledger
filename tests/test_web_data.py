@@ -36,23 +36,38 @@ def _bare(res: object) -> object:
     return d
 
 
-def test_income_average_is_over_the_last_12_complete_months() -> None:
+def test_gains_plus_income_average_is_over_the_last_12_complete_months() -> None:
     from datetime import UTC, datetime
+    from types import SimpleNamespace
 
     from loledger.costbasis import Income, Result
+    from loledger.taxforms import Line
 
-    def at(day: str, usd: str) -> Income:
-        return Income(int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp()), "A", "eth", Decimal(1),
-                      Decimal(usd), "staking_reward", "t")
+    def ts(day: str) -> int:
+        return int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp())
 
-    res = Result(income=[at("2025-11-30", "999"),  # 13 months back: out
-                         at("2025-12-01", "120"), at("2026-06-15", "60"), at("2026-11-30", "60"),
-                         at("2026-12-01", "7")])  # this month: shown, not averaged
-    s = _bare(res).income_stats(today=datetime(2026, 12, 2, tzinfo=UTC))  # type: ignore[attr-defined]
-    assert (s["first"], s["last"], s["total"], s["avg"]) == ("2025-12", "2026-11", Decimal(240), Decimal(20))
-    assert s["ytd_months"] == 11 and s["ytd_avg"] == Decimal(120) / 11
+    def inc(day: str, usd: str) -> Income:
+        return Income(ts(day), "A", "eth", Decimal(1), Decimal(usd), "staking_reward", "t")
+
+    def sale(day: str, proceeds: str, basis: str) -> Line:
+        return Line("I", "short", "x", "", "", Decimal(proceeds), Decimal(basis), "A", "ETH", Decimal(1), "t", ts(day))
+
+    income = [inc("2025-11-30", "999"),  # 13 months back: out
+              inc("2025-12-01", "120"), inc("2026-06-15", "60"), inc("2026-11-30", "60"),
+              inc("2026-12-01", "7")]  # this month: shown, not averaged
+    lines = [sale("2026-01-10", "1500", "300"), sale("2026-02-10", "100", "400")]  # +1200, then a 300 loss
+    d = _bare(Result(income=income))
+    d.years = lambda: [2025, 2026]  # type: ignore[attr-defined]
+    d.tax_year = lambda y: SimpleNamespace(  # type: ignore[attr-defined]
+        lines=[ln for ln in lines if str(y) in datetime.fromtimestamp(ln.sold_ts, UTC).isoformat()[:4]],
+        income_rows=[x for x in income if datetime.fromtimestamp(x.ts, UTC).year == y])
+    s = d.income_stats(today=datetime(2026, 12, 2, tzinfo=UTC))  # type: ignore[attr-defined]
+    assert (s["first"], s["last"]) == ("2025-12", "2026-11")
+    assert (s["gains"], s["income"], s["total"], s["avg"]) == (Decimal(900), Decimal(240), Decimal(1140), Decimal(95))
     assert s["this_month"] == Decimal(7) and len(s["months"]) == 12
-    assert _bare(res).income_stats("B", today=datetime(2026, 12, 2, tzinfo=UTC))["total"] == 0  # type: ignore[attr-defined]
+    assert s["all"][0] == ["2025-11", 0.0, 999.0] and s["all"][2] == ["2026-01", 1200.0, 0.0]
+    assert s["all"][3] == ["2026-02", -300.0, 0.0] and len(s["all"]) == 13
+    assert d.income_stats("B", today=datetime(2026, 12, 2, tzinfo=UTC))["total"] == 0  # type: ignore[attr-defined]
 
 
 def test_value_series_uses_each_days_holdings_and_own_prices_offline() -> None:
