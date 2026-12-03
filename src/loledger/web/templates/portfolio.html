@@ -111,7 +111,9 @@
         <div class="muted small">Received {{ n.acquired }} ({{ n.how|replace('_', ' ') }})</div>
         <details class="nft-desc" hidden><summary class="small">Description</summary><p class="small"></p></details>
         <div class="small nft-links"><code class="addr" title="{{ n.contract }}">{{ (n.contract|addr)[:10] }}…</code>
-          <a class="nft-ext" href="#" target="_blank" rel="noopener noreferrer" hidden>View ↗</a></div>
+          <span>{% if n.explorer %}<a href="{{ n.explorer }}" target="_blank" rel="noopener noreferrer"
+              title="This token on {{ n.explorer.split('/')[2] }}">Explorer ↗</a>{% endif %}
+            <a class="nft-ext" href="#" target="_blank" rel="noopener noreferrer" hidden title="The NFT's own page">· Site ↗</a></span></div>
       </figcaption>
     </figure>
     {% endfor %}

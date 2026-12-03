@@ -139,6 +139,8 @@ After classification:
     classified.csv legs, spam only counted). Each card's metadata and image are fetched on demand from the token's
     tokenURI / uri (chain RPC; ipfs:// via ipfs.io), cached in `data/nft_cache/` (network errors aren't cached), and
     served by `/nfts/<key>/image` with a sandbox CSP. Spam NFTs are never fetched (their links are scam sites).
+    Cards link to the token on the chain's explorer (`explorer_web`/nft/<contract>/<id>); the metadata's own link
+    shows only when not on a retired site (`nfts.DEAD_HOSTS`: POAP's token pages now redirect to poap.xyz).
   - **Accounts:** `/accounts`, backed by `web/accounts.py`. Wallets are grouped by chain (largest balance first) and read straight
     from addresses.csv, with exchanges listed separately. The Add form appends to addresses.csv. Re-sync
     runs the CLI in a background subprocess, one job at a time (`Syncer`). For one wallet that's
@@ -226,7 +228,7 @@ After classification:
   under `scripts`.
 - **Missing price:** add an entry to `price_aliases` in the chain's registry file.
 - **New EVM chain:** add a block to `settings.yaml` (chain id, explorer, RPC, DefiLlama `price_chain`,
-  `native_price_id`) and a registry YAML for it.
+  `native_price_id`, `explorer_web` = the explorer's website, used for NFT card links) and a registry YAML for it.
 - **New non-EVM chain:** add `adapters/<chain>/{fetch,normalize}.py` producing `Movement`/`TxContext`. Wire
   it into `cli.py` (`cmd_fetch`, the `cmd_run` chain loop, and `cmd_verify` for live balances) and add tests
   with fixtures. Ask which wallets and DEXes were used on the chain before writing decoders.

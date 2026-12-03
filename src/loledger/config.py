@@ -66,6 +66,7 @@ class ChainConfig:
     deposit_addresses: tuple[str, ...] = ()  # exchanges: the user's own deposit addresses there
     credit_subtype: str = ""  # exchanges: what bare credits are (user-confirmed), e.g. staking_reward
     beacon_withdrawals: bool = False  # Ethereum: fetch consensus-layer withdrawals (Etherscan only)
+    explorer_web: str = ""  # the block explorer's website (EVM: links to an NFT's page, /nft/<contract>/<id>)
 
     @property
     def explorer_url(self) -> str:
@@ -125,6 +126,7 @@ def _chain_from_dict(name: str, d: dict[str, Any]) -> ChainConfig:
         price_chain=str(d.get("price_chain", "")),
         native_price_id=str(d.get("native_price_id", "")),
         beacon_withdrawals=bool(d.get("beacon_withdrawals", False)),
+        explorer_web=str(d.get("explorer_web", "")).rstrip("/"),
         history_start=str(d.get("history_start", "2020-01-01")),
         export=str(d.get("export", "")),
         parser=str(d.get("parser", "")),

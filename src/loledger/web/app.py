@@ -115,7 +115,8 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         if request.args.get("retry"):
             nft.forget(root, key)
         m = nft.metadata(root, data.settings, _nft(key))
-        return jsonify({**m, "image": url_for("nft_image", key=key) if m.get("image") else ""})
+        return jsonify({**m, "image": url_for("nft_image", key=key) if m.get("image") else "",
+                        "external": nft.live_link(str(m.get("external") or ""))})
 
     @app.get("/nfts/<key>/image")
     def nft_image(key: str) -> Response:

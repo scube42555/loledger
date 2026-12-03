@@ -21,6 +21,7 @@ chains:
     price_chain: avax            # DefiLlama coin prefix
     native_price_id: "coingecko:avalanche-2"
     kind: evm
+    explorer_web: https://snowtrace.io
     aliases: [avax, avalanche c-chain, c-chain]
     chain_id: 43114
     native_symbol: AVAX
@@ -35,6 +36,7 @@ chains:
     price_chain: ethereum            # DefiLlama coin prefix
     native_price_id: "coingecko:ethereum"
     kind: evm
+    explorer_web: https://etherscan.io
     aliases: [eth, mainnet, ethereum mainnet]
     chain_id: 1
     native_symbol: ETH
@@ -50,6 +52,7 @@ chains:
     price_chain: base            # DefiLlama coin prefix
     native_price_id: "coingecko:ethereum"
     kind: evm
+    explorer_web: https://basescan.org
     aliases: []
     chain_id: 8453
     native_symbol: ETH
@@ -61,6 +64,7 @@ chains:
     rpc_rps: 4
   Polygon:
     kind: evm
+    explorer_web: https://polygonscan.com
     price_chain: polygon
     native_price_id: "coingecko:matic-network"
     aliases: [matic, polygon pos, pol]
@@ -77,6 +81,7 @@ chains:
     price_chain: arbitrum            # DefiLlama coin prefix
     native_price_id: "coingecko:ethereum"
     kind: evm
+    explorer_web: https://arbiscan.io
     aliases: [arbitrum one, arb]
     chain_id: 42161
     native_symbol: ETH
@@ -88,6 +93,7 @@ chains:
     rpc_rps: 4
   Gnosis:
     kind: evm
+    explorer_web: https://gnosisscan.io
     price_chain: xdai                 # DefiLlama coin prefix
     native_price_id: "coingecko:xdai"
     aliases: [gnosis chain, xdai, gno chain]

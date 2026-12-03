@@ -31,6 +31,8 @@ NFT_ID = re.compile(r"^(0x[0-9a-fA-F]{40}):(\d+)$")
 TOKEN_URI, URI_1155 = "0xc87b56dd", "0x0e89341c"
 MAX_JSON, MAX_IMAGE = 2_000_000, 15_000_000
 IPFS_GATEWAY = "https://ipfs.io/ipfs/"
+# sites an NFT's metadata may still link to that now only redirect to a homepage (POAP retired its token pages)
+DEAD_HOSTS = {"app.poap.xyz", "collectors.poap.xyz", "poap.gallery"}
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
                "image/svg+xml": "svg", "image/avif": "avif"}
 
@@ -45,6 +47,7 @@ class Nft:
     wallets: list[tuple[str, str]] = field(default_factory=list)  # (engine account, label) holding it
     acquired: str = ""  # first inflow, YYYY-MM-DD
     how: str = ""  # subtype of that inflow (airdrop, market, ...)
+    explorer: str = ""  # the token's page on the chain's block explorer
 
     @property
     def key(self) -> str:
@@ -83,7 +86,9 @@ def held(path: Path, settings: Settings, account: str = "") -> tuple[list[Nft], 
             continue
         i = info[(chain, a, tid)]
         contract, token_id = tid.split(":")
-        n = out.setdefault((chain, tid), Nft(chain, contract, token_id, i["token"], acquired=i["date"], how=i["how"]))
+        web = settings.chains[chain].explorer_web
+        n = out.setdefault((chain, tid), Nft(chain, contract, token_id, i["token"], acquired=i["date"], how=i["how"],
+                                             explorer=f"{web}/nft/{contract}/{token_id}" if web else ""))
         n.qty += q
         n.wallets.append((a, i["label"]))
         n.acquired = min(n.acquired, i["date"])
@@ -194,6 +199,12 @@ def _sniff(b: bytes) -> str:
     if b.lstrip()[:5].lower() in (b"<?xml", b"<svg ") or b"<svg" in b[:500].lower():
         return "svg"
     return ""
+
+
+def live_link(url: str) -> str:
+    """The metadata's own link to the NFT, unless it is http(s) on a retired site."""
+    u = httpx.URL(url) if url.startswith(("http://", "https://")) else None
+    return url if u is not None and u.host not in DEAD_HOSTS else ""
 
 
 def forget(root: Path, key: str) -> None:

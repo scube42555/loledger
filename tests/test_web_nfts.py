@@ -29,6 +29,7 @@ def test_held_nfts_net_of_transfers_with_spam_only_counted(tmp_path: Path) -> No
     assert [(n.chain, n.token_id, n.how, n.wallets) for n in held] == [
         ("Gnosis", "1234567", "airdrop", [(f"Gnosis|{W}", "Main")])]
     assert spam == 1  # only spam still held is counted
+    assert held[0].explorer == f"https://gnosisscan.io/nft/{POAP}/1234567"
     assert nfts.held(p, S, account=f"Ethereum|{W}") == ([], 0)
 
 
@@ -49,3 +50,9 @@ def test_ipfs_and_data_links_and_image_sniffing() -> None:
     assert nfts._data_uri('data:application/json;utf8,{"name":"x%20y"}') == (b'{"name":"x y"}', "application/json")
     assert nfts._sniff(b"\x89PNG\r\n") == "png" and nfts._sniff(b"<svg xmlns=''>") == "svg"
     assert nfts._sniff(b"<html><script>") == ""  # not a picture: refused
+
+
+def test_links_to_retired_poap_pages_are_dropped() -> None:
+    assert nfts.live_link("https://app.poap.xyz/token/1234567") == ""  # now only redirects to poap.xyz
+    assert nfts.live_link("https://example.org/nft/1") == "https://example.org/nft/1"
+    assert nfts.live_link("javascript:alert(1)") == ""
