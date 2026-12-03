@@ -212,7 +212,10 @@ After classification:
     months) and, unless entered by hand, the estimate's qualified dividends (1b + 2a). Not on any generated IRS form.
   - **Tax reports:** `/tax` redirects to the last year viewed (the `tax_year` cookie) or else the most recent
     year. `/tax/<year>` has ←/→ buttons and arrow-key navigation, the export dialog, the Form 8949 summary
-    totals, and the year's Form 1099-DA section (add, reconcile, remove). `/1099-da` only redirects there.
+    totals, and the year's Form 1099-DA section (add, reconcile, remove).
+    Its "Items to review" section lists the engine's flags (`Result.flags`, the same as `basis/basis_flags.csv`) dated
+    in that year (`AppData._flag_row`: a carried-out-of-the-books lot is dated and placed by the tx it left by, not its
+    acquisition), each linked to its transaction. `/1099-da` only redirects there.
 - Templates are in `web/templates/` (`base.html` holds the header, nav, theme switcher and the shared
   `lineChart`). The logo is `_logo.html` (inline SVG coloured by the `--logo-a`/`--logo-b` CSS variables),
   with `static/favicon.svg`. Styles are in `static/app.css` (light/dark through CSS variables; keep both

@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..config import display_address, load_settings, norm_address
-from ..costbasis import FIAT, Disposal, Engine, Leg, Result, load as load_legs
+from ..costbasis import FIAT, Disposal, Engine, Flag, Leg, Result, load as load_legs
 from ..http import HttpClient
 from ..reconcile import family
 from .. import taxdocs
@@ -565,13 +565,26 @@ class AppData:
         for day in sorted(daily):
             run += daily[day]
             series.append({"t": day, "v": float(run)})
-        flags = [f for f in self.res.flags if datetime.fromtimestamp(f.ts, UTC).year == year]
+        flags = sorted((r for r in map(self._flag_row, self.res.flags) if r["date"].startswith(f"{year}-")),
+                       key=lambda r: r["date"])
         return {"year": year, "st": st, "lt": lt, "total": st + lt, "income": ty.income_total, "cats": cats,
                 "gifts_in": gifts_in, "gifts_out": gifts_out, "series": series, "lines": len(ty.lines),
                 "sched_d": ty.sched_d, "carry_in": ty.carry_in, "carry_out": carryover_out(
                     ty.sched_d["7"], ty.sched_d["15"], self.profile.loss_limit),
                 "deducted": -ty.sched_d.get("21", D0), "flags": flags, "notes": year_notes(ty),
                 "boxes": ty.box_totals(), "eoy_cost": sum((lot.cost for lots in ty.positions.values() for lot in lots), D0)}
+
+    def _flag_row(self, f: Flag) -> dict[str, Any]:
+        """One basis_flags.csv item for the tax page: a carried-out-of-the-books lot ("transit") is dated and
+        placed by the tx it left by (its ref is "<account> <subtype> <date> <tx>"); the tx links to the Transactions page."""
+        parts = f.tx.split()
+        date = datetime.fromtimestamp(f.ts, UTC).strftime("%Y-%m-%d")  # a transit flag's ts is the lot's acquisition
+        acct = f.acct
+        if f.acct == "transit" and len(parts) == 4:
+            acct, date = parts[0], parts[2]
+        tx = "" if f.tx.startswith("closed:") or not parts else parts[-1]
+        return {"date": date, "account": self.label(acct),
+                "asset": f.fam, "qty": f.qty, "usd": f.usd, "issue": f.what, "tx": tx}
 
     def export(self, year: int, key: str) -> tuple[str, bytes]:
         e = next(x for x in EXPORTS if x.key == key)

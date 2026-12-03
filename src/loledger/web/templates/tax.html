@@ -86,7 +86,7 @@
     <section class="card">
       <h3>Checklist</h3>
       <ul class="check">
-        <li><b>Items to review:</b> {{ s.flags|length }} this year (see <code>basis/basis_flags.csv</code>).</li>
+        <li><b>Items to review:</b> {{ s.flags|length }} this year. {% if s.flags %}<a href="#review">Show</a>{% endif %}</li>
         {% if s.year >= 2025 %}<li><b>Form 1099-DA:</b> {{ forms|length }} imported for {{ s.year }}. <a href="#da">Add / reconcile</a></li>
         <li><b>Standing order:</b> keep the HIFO method statement (in the IRS Forms export README) with your records.</li>{% endif %}
         {% if s.year == 2025 %}<li><b>2025 allocation:</b> basis on hand on Jan 1, 2025 was allocated per wallet (Rev. Proc. 2024-28): <code>basis/basis_allocation_2025.csv</code>.</li>{% endif %}
@@ -217,6 +217,24 @@
       <code>exports/tax_docs/Ally Invest/</code>, names it): it's picked up by itself, under the year printed on it. Either way
       the boxes are read for you to check.</p>
   {% endif %}
+</section>
+
+<section class="card" id="review">
+  <h3>Items to review · {{ s.year }} <span class="muted small">({{ s.flags|length }}; also in <code>basis/basis_flags.csv</code>)</span></h3>
+  {% if s.flags %}
+    <table class="t">
+      <thead><tr><th>Date</th><th>Account</th><th>Asset</th><th class="r">Quantity</th><th class="r">USD</th><th>What happened</th><th></th></tr></thead>
+      <tbody>
+      {% for f in s.flags %}
+        <tr><td class="nowrap">{{ f.date }}</td><td>{{ f.account }}</td><td>{{ f.asset|upper }}</td><td class="r">{{ f.qty|qty }}</td>
+          <td class="r">{{ f.usd|money if f.usd is not none else '' }}</td><td>{{ f.issue }}</td>
+          <td class="r">{% if f.tx %}<a href="{{ url_for('transactions', q=f.tx) }}">tx</a>{% endif %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted small">Things the cost-basis engine had to assume. Each is booked as described (no action needed if that is right);
+      if one is wrong, it is usually fixed by syncing the account on the other side, or by an entry in <code>overrides.yaml</code> / <code>manual.yaml</code>.</p>
+  {% else %}<p class="muted">Nothing to review for {{ s.year }}.</p>{% endif %}
 </section>
 
 <dialog id="doc-add" class="modal">
