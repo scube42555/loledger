@@ -192,7 +192,7 @@ document.querySelectorAll('figure.nft').forEach(async fig => {  // one card at a
   opts.push(['all', `all time (${ALL.length} mo, since ${ALL[0][0]})`, ALL]);
   sel.innerHTML = opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('');
   const pick = () => {
-    const o = opts.find(o => o[0] === sel.value) || opts[0], ms = o[2], n = ms.length;
+    const ms = (opts.find(p => p[0] === sel.value) || opts[0])[2], n = ms.length;
     const g = ms.reduce((t, r) => t + r[1], 0), i = ms.reduce((t, r) => t + r[2], 0), o = ms.reduce((t, r) => t + r[3], 0);
     const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
     set('inc-avg', usd((g + i + o) / n, false));
