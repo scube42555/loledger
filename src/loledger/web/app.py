@@ -418,15 +418,13 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         year = int(last) if last.isdigit() and int(last) in ys else max(ys)
         return redirect(url_for("tax", year=year))
 
-    def _estimate(year: int) -> taxestimate.Estimate | None:
+    def _estimate(year: int, docs: list[taxdocs.TaxDoc]) -> tuple[taxestimate.Estimate, taxestimate.Dividends] | None:
         if not taxestimate.show_for(year):
             return None
-        inp = taxestimate.load_inputs(year)
-        qdiv = inp.get("qualified_dividends")
-        if qdiv is None:  # not entered: the imported 1099-DIVs' qualified dividends + capital gain distributions
-            t = taxdocs.year_totals(taxdocs.load(root, year))
-            qdiv = t["qualified_dividends"] + t["capital_gain_distributions"]
-        return taxestimate.estimate(data.tax_year(year), qdiv=qdiv, other_income=inp.get("other_income"))
+        div = taxestimate.dividends(year, docs)  # imported 1099-DIVs + what's typed for forms not imported yet
+        est = taxestimate.estimate(data.tax_year(year), qdiv=div.total,
+                                   other_income=taxestimate.load_inputs(year).get("other_income"))
+        return est, div
 
     @app.get("/tax/<int:year>")
     def tax(year: int) -> Any:
@@ -440,12 +438,12 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         prev_y, next_y = (ys[i - 1] if i > 0 else None), (ys[i + 1] if i + 1 < len(ys) else None)
         found = taxdocs.scan_folder(root)  # PDFs dropped into exports/tax_docs/
         docs = taxdocs.load(root, year)
+        est = _estimate(year, docs)
         resp = app.make_response(render_template(
             "tax.html", s=s, cats=CATEGORIES, exports=EXPORTS, tabs=tabs, forms=forms, prev_y=prev_y, next_y=next_y,
             docs=docs, doc_totals=taxdocs.year_totals(docs), found=found,
-            qdiv_entered="qualified_dividends" in taxestimate.load_inputs(year),
             proceeds=data.profile.proceeds, boxes=box_summary(data.tax_year(year)),
-            est=_estimate(year),
+            est=est[0] if est else None, div=est[1] if est else None,
             statuses=taxestimate.STATUSES,
             da_exchanges=exchanges() or ["Gemini", "Coinbase", "Crypto.com"]))
         resp.set_cookie(TAX_YEAR_COOKIE, str(year), max_age=365 * 86400, samesite="Lax", httponly=True)
@@ -477,7 +475,7 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         other = taxestimate.parse_amount(request.form.get("other_income", ""), blank=None)
         if qdiv is None or (other is None and request.form.get("other_income", "").strip()):
             abort(400, "enter a dollar amount, e.g. 2,500")
-        taxestimate.save_input(year, "qualified_dividends", qdiv)
+        taxestimate.save_dividends(year, qdiv, taxdocs.load(root, year))
         taxestimate.save_input(year, "other_income", other)
         return redirect(url_for("tax", year=year) + "#estimate")
 

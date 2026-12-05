@@ -136,3 +136,21 @@ def test_other_income_zero_is_kept_and_blank_clears(tmp_path: Path) -> None:
     assert parse_amount("", blank=None) is None
     save_input(2026, "other_income", None, p)
     assert load_inputs(2026, p) == {}
+
+
+def test_imported_1099_div_replaces_a_typed_amount_and_typing_then_adds_to_it(tmp_path: Path) -> None:
+    from loledger.taxdocs import TaxDoc
+    from loledger.taxestimate import dividends, load_inputs, save_dividends
+    p = tmp_path / "est.yaml"
+    a = TaxDoc("aaaaaaaaaaaa", 2026, "Ally", {"1099-DIV": {"1a": "900", "1b": "400", "2a": "50"}})
+    b = TaxDoc("bbbbbbbbbbbb", 2026, "Bank", {"1099-DIV": {"1b": "100"}})
+    i = TaxDoc("cccccccccccc", 2026, "Bank", {"1099-INT": {"1": "70"}})  # not a 1099-DIV: never counts
+    save_dividends(2026, D(500), [i], p)  # typed before any 1099-DIV: the whole estimate
+    assert dividends(2026, [i], p) == dividends(2026, [], p) and dividends(2026, [i], p).total == D(500)
+    div = dividends(2026, [a, i], p)  # 1099-DIV imported: replaces the typed 500
+    assert (div.imported, div.entered, div.forms, div.total) == (D(450), D0, 1, D(450))
+    assert load_inputs(2026, p) == {}
+    save_dividends(2026, D(120), [a, i], p)  # typed for a form not imported yet: added
+    assert dividends(2026, [a, i], p).total == D(570)
+    assert dividends(2026, [a], p).total == D(570)  # deleting a form doesn't drop the typed amount
+    assert dividends(2026, [a, b], p).total == D(550)  # another 1099-DIV imported: replaces it again

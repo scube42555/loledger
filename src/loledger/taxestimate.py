@@ -22,7 +22,8 @@ South Carolina (`state: SC` in tax_profile.yaml), the same difference for the st
 
 Other income entered on the tax page (non-crypto, before deductions: wages, interest, ordinary dividends,
 retirement withdrawals, ...) gives a "your estimate" row: other taxable income = that - the standard deduction.
-Qualified dividends entered on the tax page (non-crypto) are on the return with and without the crypto: taxed
+Qualified dividends (non-crypto: the year's imported 1099-DIVs, boxes 1b + 2a, plus an amount typed on the tax page
+for forms not imported yet; `dividends`) are on the return with and without the crypto: taxed
 at 0/15/20% stacked below the crypto's long-term gain, counted in the NIIT, and ordinary income for SC.
 
 Not included: credits, AMT, phase-outs other than the SCIAD, other capital gains or losses, and the cents
@@ -38,6 +39,7 @@ from pathlib import Path
 
 import yaml
 
+from .taxdocs import TaxDoc
 from .taxforms import TaxYear, carryover_out
 
 INPUTS = Path("data/tax_estimate.yaml")  # year -> {qualified_dividends: ...}, entered on the tax page
@@ -241,9 +243,56 @@ def show_for(year: int, today: date | None = None) -> bool:
     return year >= today.year or (year == today.year - 1 and today < date(today.year, 4, 16))
 
 
+DOCS_KEY = "qualified_dividends_docs"  # the 1099-DIVs already imported when qualified_dividends was typed
+
+
 def load_inputs(year: int, path: Path = INPUTS) -> dict[str, Decimal]:
     d = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
-    return {k: Decimal(str(v)) for k, v in (d.get(year) or {}).items()}
+    return {k: Decimal(str(v)) for k, v in (d.get(year) or {}).items() if k != DOCS_KEY}
+
+
+def _div_docs(docs: list[TaxDoc]) -> list[TaxDoc]:
+    return [d for d in docs if d.forms.get("1099-DIV")]
+
+
+@dataclass(frozen=True)
+class Dividends:
+    imported: Decimal  # the year's imported 1099-DIVs: qualified (1b) + capital gain distributions (2a)
+    entered: Decimal  # typed on the tax page: everything (no 1099-DIV yet) or what isn't imported yet
+    forms: int  # 1099-DIVs imported
+
+    @property
+    def total(self) -> Decimal:
+        return self.imported + self.entered
+
+
+def dividends(year: int, docs: list[TaxDoc], path: Path = INPUTS) -> Dividends:
+    """Qualified dividends for the estimate: the imported 1099-DIVs plus the amount typed on the tax page. A typed
+    amount is the whole estimate until a 1099-DIV is imported; one imported after it replaces it (the typed amount
+    is dropped), and what's typed from then on is added for forms not imported yet."""
+    div = _div_docs(docs)
+    imported = sum((d.qualified_dividends + d.capital_gain_distributions for d in div), D0)
+    entered = load_inputs(year, path).get("qualified_dividends", D0)
+    d = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+    seen = set(str((d.get(year) or {}).get(DOCS_KEY) or "").split(",")) - {""}
+    if entered and any(x.id not in seen for x in div):  # a 1099-DIV imported since the amount was typed
+        save_input(year, "qualified_dividends", D0, path)
+        entered = D0
+    return Dividends(imported, entered, len(div))
+
+
+def save_dividends(year: int, entered: Decimal, docs: list[TaxDoc], path: Path = INPUTS) -> None:
+    """The typed amount, with the 1099-DIVs it was typed alongside (so only a later import replaces it)."""
+    save_input(year, "qualified_dividends", entered, path)
+    d = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+    y = d.get(year)
+    if y is not None:
+        ids = ",".join(sorted(x.id for x in _div_docs(docs)))
+        if ids:
+            y[DOCS_KEY] = ids
+        else:
+            y.pop(DOCS_KEY, None)
+        path.write_text(yaml.safe_dump(d, sort_keys=True))
 
 
 def save_input(year: int, key: str, value: Decimal | None, path: Path = INPUTS) -> None:
@@ -254,6 +303,8 @@ def save_input(year: int, key: str, value: Decimal | None, path: Path = INPUTS) 
         y[key] = float(value) if value != value.to_integral_value() else int(value)
     else:
         y.pop(key, None)
+        if key == "qualified_dividends":
+            y.pop(DOCS_KEY, None)
         if not y:
             d.pop(year)
     path.parent.mkdir(parents=True, exist_ok=True)

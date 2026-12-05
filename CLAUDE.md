@@ -227,7 +227,7 @@ After classification:
     year printed on them, payer = subfolder (else file) name, once per content hash; files that aren't a DIV/INT, have
     no year, or were removed in the app are remembered in `data/tax_docs/ignored.json` (the first two tagged with
     `PARSER`: bump it when the parser learns a layout, and they're read again). They feed the Portfolio's monthly taxable average (`taxable`: 1a + 2a + INT 1 + 3, a year spread over its
-    months) and, unless entered by hand, the estimate's qualified dividends (1b + 2a). Not on any generated IRS form.
+    months) and the estimate's qualified dividends (1b + 2a, `taxestimate.dividends`): an amount typed there before a 1099-DIV is imported is dropped when one is (`qualified_dividends_docs` records the forms present when it was typed), and one typed after is added for forms not imported yet. Not on any generated IRS form.
   - **Tax reports:** `/tax` redirects to the last year viewed (the `tax_year` cookie) or else the most recent
     year. `/tax/<year>` has ←/→ buttons and arrow-key navigation, the export dialog, the Form 8949 summary
     totals, and the year's Form 1099-DA section (add, reconcile, remove).

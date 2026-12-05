@@ -108,9 +108,16 @@
       <label class="muted small" title="Non-crypto income you expect for {{ est.year }} before deductions: wages, interest, ordinary dividends, IRA / pension withdrawals, taxable Social Security, … (not the qualified dividends). The standard deduction is taken off. Leave blank to clear.">Other income
         <input class="input" name="other_income" inputmode="decimal" placeholder="—" style="width:9em"
                value="{{ '{:,.0f}'.format(est.other_income) if est.other_income is not none else '' }}"></label>
-      <label class="muted small" title="Non-crypto qualified dividends (Form 1099-DIV box 1b, plus capital gain distributions, box 2a) you expect for {{ est.year }}: taxed at 0/15/20% like long-term gains.{% if docs and not qdiv_entered %} Taken from the imported 1099-DIV{{ 's' if docs|length > 1 }} until you enter an amount.{% endif %}">Qualified dividends{% if docs and not qdiv_entered and est.qdiv %} <span class="chip">from 1099-DIV</span>{% endif %}
+      {% if div.forms %}
+      <label class="muted small" title="Qualified dividends (box 1b) plus capital gain distributions (box 2a) from the {{ div.forms }} imported 1099-DIV{{ 's' if div.forms > 1 }} below, plus any amount you type for 1099-DIVs not imported yet. Importing another 1099-DIV replaces the typed amount.">Qualified dividends
+        <b>{{ div.imported|money(cents=False) }}</b> <span class="chip">from {{ div.forms }} 1099-DIV{{ 's' if div.forms > 1 }}</span> +
+        <input class="input" name="qualified_dividends" inputmode="decimal" placeholder="$0" style="width:7em"
+               value="{{ '{:,.0f}'.format(div.entered) if div.entered else '' }}"> not yet imported</label>
+      {% else %}
+      <label class="muted small" title="Non-crypto qualified dividends (Form 1099-DIV box 1b, plus capital gain distributions, box 2a) you expect for {{ est.year }}: taxed at 0/15/20% like long-term gains. Replaced by the forms' own amounts once you import a 1099-DIV for {{ est.year }}.">Qualified dividends
         <input class="input" name="qualified_dividends" inputmode="decimal" placeholder="$0" style="width:9em"
-               value="{{ '{:,.0f}'.format(est.qdiv) if est.qdiv else '' }}"></label>
+               value="{{ '{:,.0f}'.format(div.entered) if div.entered else '' }}"></label>
+      {% endif %}
       <button class="btn small">Update</button></form></div>
   {% set c = est.crypto[est.status] %}
   <p class="muted small">What this year's crypto would add to your federal{% if est.state %} and {{ est.state }}{% endif %} income tax, depending on where the rest of your
@@ -210,7 +217,7 @@
     <p class="muted small">PDFs dropped into <code>exports/tax_docs/</code> (a subfolder per payer names it) are added by themselves.
       Not crypto, and not on the crypto forms this app fills: report them on Form 1040 (and Schedule B if over $1,500).
       Counted in the Portfolio's average monthly taxable amount (each year's total spread over its 12 months)
-      {%- if est %} and, unless you entered your own, as qualified dividends in the estimate below{% endif %}.</p>
+      {%- if est %} and as qualified dividends in the estimate above (an amount typed there before a 1099-DIV was imported is replaced by the forms){% endif %}.</p>
   {% else %}
     <p class="muted">None added for {{ s.year }}. When your bank or broker sends its 1099-DIV or 1099-INT (often one "consolidated 1099"
       PDF, by mid-February), add it here, or drop the PDF into <code>exports/tax_docs/</code> (a subfolder per payer, e.g.
