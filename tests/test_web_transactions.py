@@ -112,7 +112,8 @@ def test_filters_take_several_values_per_field() -> None:
 
 
 def test_swap_service_and_bridge_transfers_get_their_own_types() -> None:
-    assert kind_of("TRANSFER", "exchanger_swap_out") == kind_of("TRANSFER", "exchanger_swap_in") == "Swap via service"
+    assert kind_of("TRANSFER", "exchanger_swap_out") == "Sent (swap)"
+    assert kind_of("TRANSFER", "exchanger_swap_in") == "Received (swap)"
     assert kind_of("TRANSFER", "bridge_in") == kind_of("INTERNAL_TRANSFER", "bridge_out") == "Bridge"
     assert kind_of("TRANSFER", "to_eoa") == "Transfer"
 
@@ -135,7 +136,7 @@ def test_each_leg_gets_the_lots_of_its_own_row() -> None:
     assert "40 2020-09-13 $40.00; 60 2020-10-13 $60.00" in first
 
 
-def test_swap_service_sides_point_at_each_other_and_a_swap_into_an_exchange_is_a_deposit() -> None:
+def test_swap_service_sides_point_at_each_other_and_are_named_from_their_own_side() -> None:
     def side(tx: str, ts: int, token: str, amount: str, sub: str, linked: str, chain: str, wallet: str) -> dict[str, str]:
         r = _row(tx, ts, token, amount, amount, cls="TRANSFER", sub=sub, chain=chain, wallet=wallet)
         r["linked_tx_hash"] = linked
@@ -146,6 +147,6 @@ def test_swap_service_sides_point_at_each_other_and_a_swap_into_an_exchange_is_a
             side("0xa", 900, "AVAX", "-1.29", "exchanger_swap_out", "k1", "Avalanche", "0xabc"),
             side("k1", 950, "KAS", "359", "exchanger_swap_in", "0xa", "Kaspa", "kaspa:q")]
     txs = {t.tx: t for t in build(rows, lambda a: a, {})}
-    assert (txs["0xs"].kind, txs["okx:d"].kind) == ("Deposit (swap)", "Deposit (swap)")
-    assert (txs["0xa"].kind, txs["k1"].kind) == ("Swap via service", "Swap via service")
+    assert (txs["0xs"].kind, txs["okx:d"].kind) == ("Sent (swap)", "Deposit (swap)")
+    assert (txs["0xa"].kind, txs["k1"].kind) == ("Sent (swap)", "Received (swap)")
     assert txs["0xs"].other == [txs["okx:d"]] and txs["okx:d"].other == [txs["0xs"]]

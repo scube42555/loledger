@@ -20,7 +20,7 @@ D0 = Decimal(0)
 PAGE = 100
 
 # Type shown on the page, in the order of the filter dropdown.
-KINDS = ["Trade", "Swap via service", "Deposit (swap)", "Withdrawal (swap)", "Order placed", "Order filled", "Order cancelled", "Income", "Own transfer", "Transfer",
+KINDS = ["Trade", "Sent (swap)", "Received (swap)", "Withdrawal (swap)", "Deposit (swap)", "Order placed", "Order filled", "Order cancelled", "Income", "Own transfer", "Transfer",
          "Purchase", "Card top-up", "Fiat deposit", "Fiat withdrawal", "Bridge", "Wrap", "Liquidity", "Staking", "Futures", "Fee", "Gift",
          "Other", "Needs sync", "Failed", "Spam"]
 # Which leg decides a transaction's type when its legs disagree (e.g. a swap with a fee leg).
@@ -46,7 +46,7 @@ def kind_of(cls: str, sub: str) -> str:
         return "Liquidity"
     # what the subtype says beats the generic transfer classifications below
     if sub.startswith("exchanger_swap"):  # a swap through a swap service: send here, receive there (see _swap_sides)
-        return "Swap via service"
+        return "Sent (swap)" if sub.endswith("_out") else "Received (swap)"
     if sub.startswith("bridge"):
         return "Bridge"
     if cls == "INTERNAL_TRANSFER":
@@ -224,8 +224,8 @@ def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], nativ
 
 
 def _swap_sides(txs: Iterable[Tx]) -> None:
-    """Tie each side of a swap through a service to the other (by linked tx hash), so either shows both, and name
-    the pair by where it went: into one of the user's exchange accounts, a deposit; out of one, a withdrawal."""
+    """Tie each side of a swap through a service to the other (by linked tx hash), so either shows both. Each side is
+    named from its own account's view: coins sent from an exchange are a withdrawal, coins arriving on one a deposit."""
     by_hash: dict[str, list[Tx]] = defaultdict(list)
     swaps = [t for t in txs if t.sub.startswith("exchanger_swap")]
     for t in swaps:
@@ -233,14 +233,8 @@ def _swap_sides(txs: Iterable[Tx]) -> None:
     for t in swaps:
         linked = {lg.linked for lg in t.legs if lg.sub.startswith("exchanger_swap") and lg.linked}
         t.other = [o for h in sorted(linked) for o in by_hash.get(h, []) if o is not t]
-    for t in swaps:
-        out = t.sub.endswith("_out")
-        sends = [t] if out else [o for o in t.other if o.sub.endswith("_out")]
-        gets = [o for o in t.other if o.sub.endswith("_in")] if out else [t]
-        if any(x.chain in EXCHANGES for x in gets):
-            t.kind = "Deposit (swap)"
-        elif any(x.chain in EXCHANGES for x in sends):
-            t.kind = "Withdrawal (swap)"
+        if t.chain in EXCHANGES:
+            t.kind = "Withdrawal (swap)" if t.sub.endswith("_out") else "Deposit (swap)"
 
 
 @dataclass

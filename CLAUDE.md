@@ -219,9 +219,9 @@ After classification:
     grouped into one transaction per (chain, tx, account), given a plain-language type (`kind_of`), and filtered
     server-side from GET params (account, chain, asset, type: each repeatable = any of them, via the checkbox
     dropdowns; date range, USD value, search, spam), 100 per page. Subtype wins over the generic transfer
-    classes in `kind_of` (bridges -> Bridge, swap-service legs -> Swap via service). `_swap_sides` ties a
-    swap service's two sides together by linked tx hash (`Tx.other`, shown under each one's movement) and calls the pair
-    Deposit (swap) when it lands on one of the user's exchanges, Withdrawal (swap) when it left one.
+    classes in `kind_of` (bridges -> Bridge, swap-service legs -> Sent / Received (swap)). `_swap_sides` ties a
+    swap service's two sides together by linked tx hash (`Tx.other`, shown under each one's movement); a side on one of
+    the user's exchanges is a Withdrawal (swap) or Deposit (swap) instead.
     `/transactions.csv` downloads the filtered set, one row per leg. Built once per load (`AppData.transactions`).
     Each leg shows its cost basis and the lots behind it (quantity, acquired, basis each; `Result.leg_basis`, recorded
     by the engine per (row in classified.csv + manual.yaml as `costbasis.load` reads them, tx) from the lots each

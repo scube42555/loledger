@@ -144,8 +144,7 @@ h3.sub { margin-top: 18px; }
 .t.txs td { vertical-align: top; }
 .nowrap { white-space: nowrap; }
 .chip.kind { margin-left: 0; white-space: nowrap; }
-.chip.kind[data-k="Trade"], .chip.kind[data-k^="Order"], .chip.kind[data-k$="(swap)"],
-.chip.kind[data-k="Swap via service"] { color: var(--accent); }
+.chip.kind[data-k="Trade"], .chip.kind[data-k^="Order"], .chip.kind[data-k$="(swap)"] { color: var(--accent); }
 .chip.kind[data-k="Income"] { color: var(--pos); }
 .chip.kind[data-k="Spam"], .chip.kind[data-k="Failed"] { color: var(--neg); }
 .chip.kind[data-k="Needs sync"] { background: var(--warn-bg); border: 1px solid var(--warn-line); }
