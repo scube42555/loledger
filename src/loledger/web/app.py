@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from markupsafe import Markup, escape
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
 
 from .. import form1099da, taxdocs, taxestimate
@@ -24,7 +25,7 @@ from . import accounts as acc
 from . import nfts as nft
 from . import transactions as txn
 from ..costbasis import PARKED
-from .data import CATEGORIES, AppData, account_label
+from .data import CATEGORIES, AppData, account_label, account_ref
 
 TAX_YEAR_COOKIE = "tax_year"  # last tax report viewed: the "Tax reports" menu opens it
 
@@ -61,12 +62,34 @@ def price(v: Any) -> str:
     return f"${d:.8f}".rstrip("0")
 
 
+SHORT_ID = re.compile(r"[\w#]+…[\w#]*")
+
+
+def xid(full: Any, head: int = 10, tail: int = 6, cls: str = "") -> Markup:
+    """A long id (address, tx, order) shown shortened; a click shows it in full (base.html)."""
+    full = str(full or "")
+    if len(full) <= head + tail + 1:
+        return Markup(f'<code class="{escape(cls)}">{escape(full)}</code>')
+    short = full[:head] + "…" + (full[-tail:] if tail else "")
+    return Markup(f'<code class="xid {escape(cls)}" data-full="{escape(full)}" title="{escape(full)} (click to show it all)">'
+                  f"{escape(short)}</code>")
+
+
+def xbtn(label: str, acct: str) -> Markup:
+    """A ⤢ button after an account label that shortens an id: it shows the label with the full id (base.html)."""
+    ref = account_ref(acct)
+    if "…" not in label or not ref or not SHORT_ID.search(label):
+        return Markup("")
+    full = SHORT_ID.sub(lambda _: ref, label, count=1)
+    return Markup(f'<button type="button" class="xid-btn" data-full="{escape(full)}" title="{escape(ref)}">⤢</button>')
+
+
 def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
     data = AppData(root, pre, post)
     syncer = acc.Syncer(root, data.refresh, data.settings, lambda: data.profile.closed_accounts)
-    app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address,
+    app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address, xid=xid, xbtn=xbtn,
                                  datefmt=lambda ts: datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d"))
     logos = {f.stem for f in (Path(__file__).parent / "static" / "chains").glob("*.webp")}
 
@@ -260,6 +283,29 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         return render_template("deepbook_withdraw.html", x=x, cfg=cfg, owner=owner, label=data.label(x["owner"]),
                                checked=datetime.fromtimestamp(x["fetched"], UTC).strftime("%Y-%m-%d %H:%M UTC")
                                if x.get("fetched") else "")
+
+    @app.get("/gelato/cancel")
+    def gelato_cancel() -> str:
+        """Cancel an open Gelato limit order and get its coins back: checked and estimated in the browser through the
+        user's own wallet, which sends it (static/js/gelato_cancel.js). Nothing here holds a key."""
+        from .reclaim import gelato_order
+
+        oid = request.args.get("order", "")
+        placed = data.order_tx.get(oid) if oid.startswith("gelato:") else None
+        chain = data.settings.chains.get(placed[0]) if placed else None
+        if placed is None or chain is None or chain.chain_id is None:
+            abort(404)
+        o = gelato_order(root / "data" / "txclass.sqlite", chain.chain_id, placed[1], oid.removeprefix("gelato:"))
+        if o is None:
+            return render_template("message.html", title="Order details not found", message=(
+                "The transaction that placed this order isn't in the local store, so its cancel can't be built. "
+                "Re-sync the wallet that placed it on the Accounts page, then try again."))
+        acct = f"{placed[0]}|{o.owner}"
+        cfg = {"chainId": hex(chain.chain_id), "chain": chain.name, "owner": display_address(o.owner),
+               "router": o.router, "token": o.input_token, "amount": str(o.amount), "calls": o.calls(),
+               "explorer": chain.explorer_web, "native": chain.native_symbol}
+        return render_template("gelato_cancel.html", cfg=cfg, o=o, oid=oid, chain=chain.name, label=data.label(acct),
+                               terms=data.orders.get(oid, ("", ""))[1], placed=placed[1])
 
     def gift_recipients(wallets: list[acc.Wallet]) -> list[dict[str, Any]]:
         """The Gift rows of addresses.csv (plus any other address a gift_sent leg went to), each with the lots given

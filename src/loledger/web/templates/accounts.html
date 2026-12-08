@@ -25,9 +25,10 @@
           <thead><tr><th>Where</th><th>Since</th><th>Holds</th><th class="r">Cost basis</th><th class="r">Value</th></tr></thead>
           <tbody>
           {% for x in locked %}
-            <tr><td>{{ x.what }}{% if x.ref %} <code class="small" title="{{ x.ref }}">{{ x.ref[:10] }}{{ '…' if x.ref|length > 10 }}</code>{% endif %}
+            <tr><td>{{ x.what }}{% if x.ref %} {{ x.ref|xid(10, 0, 'small') }}{% endif %}
                 {% if x.terms %}<div class="muted small">{{ x.terms }}</div>{% endif %}
                 {% if x.also %}<div class="muted small">also funded from {{ x.also|join(', ') }}</div>{% endif %}
+                {% if x.key.startswith('escrow:gelato:') %}<a class="btn small" href="{{ url_for('gelato_cancel', order=x.key.removeprefix('escrow:')) }}" onclick="event.stopPropagation()">Cancel order and reclaim…</a>{% endif %}
                 {% if x.deepbook %}{% set db = x.deepbook %}
                 <ul class="db small">
                   {% for o in db.orders %}<li>Open order: {{ o.side|lower }} {{ o.left|qty }} {{ o.base }} @ {{ o.price|qty }} {{ o.quote }}
@@ -58,7 +59,7 @@
           {% if r.subs %}{% set warn = r.sub_open|selectattr('skipped')|list %}
           <button class="chip subs-toggle {{ 'warn' if warn }}" type="button" onclick="event.stopPropagation(); toggleSubs('{{ id }}', this)"
             title="Stake accounts this wallet created or controls (found by its syncs; not in addresses.csv){{ '. ' ~ warn|length ~ ' paused but still open on-chain' if warn }}"><span class="caret">▸</span>{{ r.subs|length }} stake account{{ 's' if r.subs|length != 1 }}{% if r.sub_open %} · {{ r.sub_open|length }} open{% endif %}</button>{% endif %}</td>
-        <td><code class="addr" title="{{ w.address }}">{{ w.address[:10] }}…{{ w.address[-6:] }}</code>
+        <td>{{ w.address|xid(10, 6, 'addr') }}
           <button class="copy" type="button" data-addr="{{ w.address }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></td>
         {% if r.v %}
           <td class="r">{{ r.v.assets }}</td><td class="r">{{ r.v.cost|money(cents=False) }}</td>
@@ -87,7 +88,7 @@
           {% elif x.skipped %}<span class="chip warn" title="Not synced ({{ 'paused' if sa.paused else 'its wallet is inactive' }}), but the account still exists on-chain and may be earning rewards">Paused · still open on-chain</span>
           {% else %}<span class="chip" title="Still exists on-chain: synced with its wallet, rewards booked each epoch">Open</span>{% endif %}
           {% for o in x.also %}<span class="chip" title="Also controlled by {{ o.label or o.address }}{{ '; its value is counted there' if not x.counted }}">also under {{ o.label or o.address[:8] }}</span>{% endfor %}</td>
-        <td><code class="addr" title="{{ sa.address }}">{{ sa.address[:10] }}…{{ sa.address[-6:] }}</code>
+        <td>{{ sa.address|xid(10, 6, 'addr') }}
           <button class="copy" type="button" data-addr="{{ sa.address }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></td>
         {% if x.v %}<td class="r">{{ x.v.assets }}</td><td class="r">{{ x.v.cost|money(cents=False) }}</td>
           <td class="r"><a href="{{ url_for('portfolio', account=sa.key) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ x.v.mv|money(cents=False) }}</a></td>
@@ -245,7 +246,7 @@
     {% for c in p.chains %}{% set cid = id ~ '-' ~ loop.index %}
       <tr class="{{ 'asset' if c.n }}" {% if c.n %}onclick="toggleDetail('{{ cid }}')" title="Show the gifts sent to {{ p.name }} on {{ c.chain }}"{% endif %}>
         <td class="sub">{% if c.n %}{{ caret(cid) }}{% else %}<span class="caret"></span>{% endif %}{{ c.chain }}</td>
-        <td>{% for g in c.addresses %}{% if g.address %}<div><code class="addr" title="{{ g.address|addr }}">{{ (g.address|addr)[:10] }}…{{ g.address[-6:] }}</code>
+        <td>{% for g in c.addresses %}{% if g.address %}<div>{{ (g.address|addr)|xid(10, 6, 'addr') }}
           <button class="copy" type="button" data-addr="{{ g.address|addr }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy address">⧉</button></div>{% endif %}{% endfor %}</td>
         {% if c.n %}<td class="r">{{ c.n }} <span class="muted small">· {{ c.years|join(', ') }}</span></td>
           <td class="r">{{ c.basis|money(cents=False) }}</td><td class="r">{{ c.fmv|money(cents=False) }}</td>

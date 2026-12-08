@@ -55,7 +55,7 @@
     <tbody>
       <tr class="asset" onclick="toggleDetail('{{ id }}')" title="Show every leg">
         <td class="nowrap"><span class="caret" id="c-{{ id }}">▸</span>{{ t.when.strftime('%Y-%m-%d %H:%M') }}</td>
-        <td class="acct"><a href="{{ url_for('transactions') }}?{{ qs(account=t.acct) }}" onclick="event.stopPropagation()" title="{{ t.label }} — show only this account">{{ t.label }}</a></td>
+        <td class="acct"><a href="{{ url_for('transactions') }}?{{ qs(account=t.acct) }}" onclick="event.stopPropagation()" title="{{ t.label }} — show only this account">{{ t.label }}</a>{{ t.label|xbtn(t.acct) }}</td>
         <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span></td>
         <td>{% for lg in t.summary[:3] %}<div>{{ amt(lg) }}</div>{% endfor %}
           {% if t.summary|length > 3 %}<div class="muted small">+ {{ t.summary|length - 3 }} more</div>{% endif %}

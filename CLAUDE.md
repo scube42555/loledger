@@ -207,6 +207,10 @@ After classification:
     (`costbasis.PARKED`: open orders, stake, vaults, off-list chains) still holding coins, under the account that moved
     the most into it (`Result.parked_from` / `parked_since`, recorded by `Engine.move`), with the order's protocol and
     terms from its ORDER_PLACED rows. Its value is added under the wallet's own ("+ $x locked in DeFi") and to the totals.
+    The Portfolio's holder rows show the same funding ("from <wallet>"). An open Gelato order there links to
+    `/gelato/cancel?order=gelato:<key>` (`web/reclaim.py`: the cancelOrder arguments from the DepositToken event in the
+    placing tx's cached receipt; `static/js/gelato_cancel.js`, plain JS, checks existOrder / vault balance / gas through
+    the user's EIP-6963 wallet and has it send the cancel; the server holds no key).
     Gift recipients (addresses.csv "Gift" labels) have their own section, not the chain groups, one entry per person
     (the label minus the word "Gift", so "Aydin Gift" on three chains is one entry), sub-grouped by chain, then each gift sent there
     (`AppData.gifts_by_recipient`, `Result.gifts` matched to the gift_sent leg's counterparty), FMV at the gift and
@@ -234,6 +238,8 @@ After classification:
     Its "Items to review" section lists the engine's flags (`Result.flags`, the same as `basis/basis_flags.csv`) dated
     in that year (`AppData._flag_row`: a carried-out-of-the-books lot is dated and placed by the tx it left by, not its
     acquisition), each linked to its transaction. `/1099-da` only redirects there.
+- Shortened ids: `xid` (a filter: `<code class="xid">`, click shows it in full) and `xbtn` (a ⤢ after an account
+  label that shortens one, expanding to `account_ref`); the click handler is in `base.html`.
 - Templates are in `web/templates/` (`base.html` holds the header, nav, theme switcher and the shared
   `lineChart`). The logo is `_logo.html` (inline SVG coloured by the `--logo-a`/`--logo-b` CSS variables),
   with `static/favicon.svg`. Styles are in `static/app.css` (light/dark through CSS variables; keep both

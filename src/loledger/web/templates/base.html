@@ -41,6 +41,19 @@ function setTheme(t) {
 }
 (() => { let t = 'auto'; try { t = localStorage.getItem('theme') || 'auto'; } catch (e) {}
   document.querySelectorAll('.theme button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); })();
+// shortened ids: a click on one (code.xid) or on the ⤢ after a label (.xid-btn) shows it in full, again to shorten
+document.addEventListener('click', e => {
+  const c = e.target.closest('.xid, .xid-btn');
+  if (!c) return;
+  e.preventDefault(); e.stopPropagation();  // capture phase: no link follow, no row toggle
+  const el = c.classList.contains('xid') ? c : c.previousElementSibling;
+  if (!el) return;
+  if (el.dataset.short === undefined) el.dataset.short = el.textContent;
+  const open = el.textContent === el.dataset.short;
+  el.textContent = open ? c.dataset.full : el.dataset.short;
+  el.classList.toggle('xid-open', open);
+  c.classList.toggle('on', open);
+}, true);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 function lineChart(el, labels, sets, opts = {}) {
   return new Chart(el, {type: 'line', data: {labels, datasets: sets.map(s => ({

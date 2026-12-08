@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Cancel Gelato order{% endblock %}
+{% block body %}
+<section class="card">
+  <h2>Cancel Gelato limit order {{ o.key|xid(10, 6) }}</h2>
+  <p>Cancels this open order on {{ chain }} and sends the coins waiting in its vault back to the wallet that placed it,
+    <b>{{ label }}</b> ({{ cfg.owner|xid(10, 6, 'addr') }}), in one transaction you send from your own browser wallet
+    (MetaMask, Rabby, Core, …). This page never sees a key: it checks the order on-chain through your wallet, estimates
+    the network fee, and hands the transaction to the wallet, which shows it again before you approve.</p>
+  <table class="t compact">
+    <tbody>
+      <tr><td>Order</td><td>{{ terms or '—' }}</td></tr>
+      <tr><td>Placed in</td><td>{{ placed|xid(10, 6) }}</td></tr>
+      <tr><td>Still in the order's vault</td><td id="held">checked when you connect</td></tr>
+      <tr><td>Network fee (estimate)</td><td id="fee">checked when you connect</td></tr>
+    </tbody>
+  </table>
+  <p class="muted small">The transaction: <code>GelatoPineCore.cancelOrder(module, inputToken, owner, witness, data)</code>, with
+    the arguments the order was placed with (from its placing transaction). Only the owner can send it; the contract
+    deletes the order and returns everything its vault holds to the owner.</p>
+  <p><button class="btn primary" id="connect">Connect wallet and check</button>
+     <button class="btn" id="sign" disabled>Send from wallet…</button></p>
+  <div id="wallets" hidden><p class="small">More than one wallet found in this browser. Use:</p><p id="wallet-list"></p></div>
+  <div id="log" class="small"></div>
+  <p class="muted small">After it confirms, re-sync this wallet on the <a href="{{ url_for('accounts') }}">Accounts</a> page:
+    the order is booked as cancelled and the coins as back in the wallet (not taxable); the fee is a small disposal of {{ cfg.native }}.</p>
+</section>
+<script type="application/json" id="cancel-data">{{ cfg|tojson }}</script>
+<script type="module" src="{{ url_for('static', filename='js/gelato_cancel.js') }}"></script>
+{% endblock %}

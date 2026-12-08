@@ -117,7 +117,8 @@
               <th class="r">Market value</th><th class="r">Unrealized</th></tr></thead>
             <tbody>
             {% for h in r.holders %}
-              <tr><td>{% if not account %}<a href="?account={{ h.account|urlencode }}" onclick="event.stopPropagation()">{{ h.label }}</a>{% else %}{{ h.label }}{% endif %}</td>
+              <tr><td>{% if not account %}<a href="?account={{ h.account|urlencode }}" onclick="event.stopPropagation()">{{ h.label }}</a>{% else %}<span>{{ h.label }}</span>{% endif %}{{ h.label|xbtn(h.account) }}
+                {%- if h.funded %}<div class="muted small">from {% for a, lab in h.funded %}<a href="?account={{ a|urlencode }}" onclick="event.stopPropagation()">{{ lab }}</a>{{ lab|xbtn(a) }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}</td>
                 <td><span class="chip kind-{{ h.kind|lower|replace(' ', '-')|replace('/', '') }}">{{ h.kind }}</span></td>
                 <td class="r"><b>{{ h.qty|qty }}</b> {{ r.symbol }}</td>
                 <td><div class="bar"><span style="width: {{ [h.share, 100]|min }}%"></span></div><span class="small">{{ '%.1f'|format(h.share) if h.share >= 0.1 else '< 0.1' }}%</span></td>

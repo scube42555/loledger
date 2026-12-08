@@ -37,10 +37,15 @@ INCOME_CATEGORY = {
 CATEGORIES = ["Airdrop", "Interest", "Mining", "Staking", "Income", "Other"]
 
 
-def account_label(acct: str, labels: dict[str, str]) -> str:
-    """Readable name for an engine account key (wallet, exchange, or a parked bucket)."""
+def account_label(acct: str, labels: dict[str, str], orders: dict[str, tuple[str, str]] | None = None) -> str:
+    """Readable name for an engine account key (wallet, exchange, or a parked bucket). Long ids are shortened
+    ("0x7decf2d0…"); `account_ref` gives the full one."""
     if acct.startswith("escrow:"):
-        return f"Open order ({acct.split(':', 2)[1]} {acct.rsplit(':', 1)[-1][:10]}…)"
+        ref = acct.removeprefix("escrow:")
+        proto, _, oid = ref.rpartition(":")  # "gelato:0x…", "cardano:<tx>#<ix>", or a bare placing tx
+        if not proto and orders:
+            proto = orders.get(ref, ("", ""))[0]
+        return f"Open order ({proto.split('-')[0] or 'DEX'} {oid[:10]}…)"
     if acct.startswith("staked:"):
         return f"Staked ({acct.split(':')[1]})"
     if acct.startswith("offlist:"):
@@ -54,6 +59,15 @@ def account_label(acct: str, labels: dict[str, str]) -> str:
     lab = labels.get(f"{chain}|{addr}") or labels.get(addr)
     addr = display_address(addr)
     return f"{lab} ({chain})" if lab else f"{chain} {addr[:6]}…{addr[-4:]}"
+
+
+def account_ref(acct: str) -> str:
+    """The full id an account label shortens: an order's id / placing tx, or a wallet's address ("" for none)."""
+    if acct.startswith("escrow:"):
+        return acct.removeprefix("escrow:").rpartition(":")[2]
+    if "|" in acct:
+        return display_address(acct.split("|", 1)[1])
+    return ""
 
 
 def account_kind(acct: str) -> str:
@@ -168,6 +182,7 @@ class AppData:
 
         last: dict[str, int] = defaultdict(int)  # engine account -> latest activity in the data
         orders: dict[str, tuple[str, str]] = {}  # order id / placing tx -> (protocol, order terms)
+        self.order_tx: dict[str, tuple[str, str, str]] = {}  # order id -> (chain, placing tx, wallet)
         gift_to: dict[tuple[str, ...], str] = {}  # (tx, acct, fam) and (tx, fam) of a gift_sent leg -> recipient
         with open(path, newline="") as f:
             for r in csv.DictReader(f):
@@ -177,6 +192,8 @@ class AppData:
                     for k in (r["order_id"], r["tx_hash"]):
                         if k:
                             orders.setdefault(k, (r["protocol"], r["order_details"]))
+                    if r["order_id"]:
+                        self.order_tx.setdefault(r["order_id"], (r["chain"], r["tx_hash"], r["wallet"]))
                 to = r.get("withdrawal_address") or r["counterparty"]  # sent from an exchange: where it went
                 if r["subtype"].split(":")[0] == "gift_sent" and to:
                     cp, gf = norm_address(to), family(r["token"])
@@ -219,7 +236,7 @@ class AppData:
         self.orders = orders
 
     def label(self, acct: str) -> str:
-        return account_label(acct, self._labels)
+        return account_label(acct, self._labels, self.orders)
 
     def gifts_by_recipient(self) -> dict[str, list[Disposal]]:
         """Lots given away (Result.gifts: one per lot, proceeds = FMV at the gift), keyed by the recipient's address
@@ -290,7 +307,7 @@ class AppData:
                 with open(self.root / "classified.csv", newline="") as f:
                     rows = list(csv.DictReader(f)) + manual_rows(self.root / "manual.yaml")
                 natives = {c.name: c.native_symbol for c in self.settings.chains.values()}
-                self._txs = build(rows, lambda a: account_label(a, self._labels), natives)
+                self._txs = build(rows, self.label, natives)
             return self._txs
 
     def unpaired(self) -> dict[str, list[Any]]:
@@ -311,7 +328,7 @@ class AppData:
     # -- portfolio --------------------------------------------------------------------------------
     def accounts(self) -> list[tuple[str, str]]:
         accts = sorted({a for (a, f), lots in self.res.holdings.items() if lots and "@" not in f} | set(self.cash))
-        return [(a, account_label(a, self._labels)) for a in accts]
+        return [(a, self.label(a)) for a in accts]
 
     def account_values(self) -> dict[str, dict[str, Any]]:
         """Engine account -> current market value, cost basis and number of assets held."""
@@ -438,7 +455,7 @@ class AppData:
             total = sum(cash.values(), D0)
             rows.append({"fam": "usd", "symbol": "USD", "qty": total, "cost": total, "cost_per_unit": Decimal(1),
                          "price": Decimal(1), "mv": total, "unrealized": D0, "chg24": None, "spark": [], "cash": True,
-                         "holders": [{"account": a, "label": account_label(a, self._labels), "kind": account_kind(a),
+                         "holders": [{"account": a, "label": self.label(a), "kind": account_kind(a),
                                       "chain": "", "qty": q, "cost": q, "mv": q, "unrealized": D0,
                                       "share": float(q / total * 100)}
                                      for a, q in sorted(cash.items(), key=lambda kv: -kv[1])],
@@ -452,7 +469,10 @@ class AppData:
                 if aq <= 0:
                     continue
                 amv = None if p is None else aq * p
-                holders.append({"account": acct, "label": account_label(acct, self._labels), "kind": account_kind(acct),
+                src = self.res.parked_from.get(acct, {}) if acct.startswith(PARKED) else {}
+                funded = [(a, self.label(a)) for a in sorted(src, key=lambda a: -src[a])]
+                holders.append({"account": acct, "label": self.label(acct), "kind": account_kind(acct),
+                                "funded": funded,
                                 "chain": acct.split("|", 1)[0] if "|" in acct else "", "qty": aq, "cost": ac,
                                 "mv": amv, "unrealized": None if amv is None else amv - ac,
                                 "share": float(aq / q * 100) if q else 0.0})
