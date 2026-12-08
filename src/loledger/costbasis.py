@@ -259,6 +259,15 @@ class Lot:
         return part
 
 
+def _cut(u: Lot, q: Decimal) -> Lot:
+    """Take q off lot u: a split when q is less than all of it, else the whole lot (u is left empty)."""
+    if q < u.qty:
+        return u.split(q)
+    part = replace(u)
+    u.qty, u.cost = D0, D0
+    return part
+
+
 class Pools:
     """FIFO lot pools. Taking more than is held creates a zero-basis 'missing_basis' lot and records it as a
     debt; the next units added to that pool repay the debt first, giving the earlier disposal (or move) the
@@ -498,9 +507,7 @@ class Engine:
                     if u is None or u.qty <= 0 or cap[a] <= 0:
                         continue
                     q = min(u.qty, t.qty, cap[a])
-                    part = u.split(q) if q < u.qty else replace(u)
-                    if q >= u.qty:
-                        u.qty, u.cost = D0, D0
+                    part = _cut(u, q)
                     got[a].append(part)
                     self.res.allocation.append((a, fam, part, "traced"))
                     cap[a] -= q
@@ -512,9 +519,7 @@ class Engine:
                     if cap[a] <= 0:
                         continue
                     q = min(u.qty, cap[a])
-                    part = u.split(q) if q < u.qty else replace(u)
-                    if q >= u.qty:
-                        u.qty, u.cost = D0, D0
+                    part = _cut(u, q)
                     got[a].append(part)
                     self.res.allocation.append((a, fam, part, "assigned"))
                     cap[a] -= q

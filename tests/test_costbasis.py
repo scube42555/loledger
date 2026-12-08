@@ -48,6 +48,15 @@ def test_universal_fifo_before_2025_then_allocation_then_wallet_fifo() -> None:
     assert [(a, lot.cost, how) for a, _f, lot, how in res.allocation] == [("A", D(200), "assigned")]
 
 
+def test_allocation_keeps_the_rest_of_a_lot_split_between_wallets() -> None:
+    legs = (buy("2024-01-01", "A", "1", "100") + buy("2024-02-01", "B", "3", "600")
+            + sell("2024-03-01", "B", "1", "300"))  # universal FIFO sells A's lot; B physically holds 2 of its 3
+    res = Engine(pre="fifo", post="fifo").run(legs)
+    got = sorted((a, lot.qty, lot.cost, how) for a, _f, lot, how in res.allocation)
+    # B keeps 2 of its own lot; the 3rd unit of that lot (unused basis $200) goes to A, not lost
+    assert got == [("A", D(1), D(200), "assigned"), ("B", D(2), D(400), "traced")]
+
+
 def test_transfer_carries_basis_and_the_fee_is_a_small_sale() -> None:
     t = "xfer"
     legs = buy("2025-01-02", "A", "1", "100") + [
