@@ -60,7 +60,7 @@
         <td>{% for lg in t.summary[:3] %}<div>{{ amt(lg) }}</div>{% endfor %}
           {% if t.summary|length > 3 %}<div class="muted small">+ {{ t.summary|length - 3 }} more</div>{% endif %}
           {% if not t.summary %}<span class="muted">—</span>{% endif %}
-          {% for o in t.other %}<div class="muted small swapside">{{ '← for' if o.sub.endswith('_out') else '→ got' }}
+          {% for o in t.other %}<div class="muted small swapside">{% if o.sub.endswith('_out') %}<svg class="arrow" viewBox="0 0 16 12" aria-hidden="true"><path d="M15 6H1M6 1L1 6l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> for{% else %}<svg class="arrow" viewBox="0 0 16 12" aria-hidden="true"><path d="M1 6h14M10 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> got{% endif %}
             {% for lg in o.summary[:2] %}{{ amt(lg) }}{{ ',' if not loop.last }} {% endfor %}·
             <a href="{{ url_for('transactions', q=o.tx) }}" onclick="event.stopPropagation()" title="Show that side ({{ o.when.strftime('%Y-%m-%d %H:%M') }} UTC)">{{ o.label }}</a></div>{% endfor %}</td>
         <td class="r">{{ t.value|money if t.value else '—' }}</td>

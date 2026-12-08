@@ -210,3 +210,6 @@ select.mini { font: inherit; font-size: 12px; color: var(--accent); background: 
 details.lots summary { cursor: pointer; color: var(--accent, inherit); }
 details.lots table { margin: .3rem 0 0; width: auto; }
 details.lots td, details.lots th { padding: .15rem .5rem; }
+
+/* Transactions: the arrow before a swap's other side (at small size it reads as a dash) */
+.swapside .arrow { width: 1.15em; height: .85em; vertical-align: -0.05em; }
