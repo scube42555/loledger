@@ -23,6 +23,7 @@ import bisect
 import csv
 import itertools
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -35,6 +36,9 @@ from .reconcile import family
 
 D0 = Decimal(0)
 BOUNDARY = int(datetime(2025, 1, 1, tzinfo=UTC).timestamp())
+# From this date, a coin sent to a swap service is sold for the value of what came back (the service's cut is a
+# loss on it); before, for its own value, as the 2024 and 2025 returns were filed (user decision 2026-12-08).
+SWAP_FEE_FROM = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
 EXCHANGES = {"MEXC", "Crypto.com", "Gemini", "OKX", "Binance.US", "Coinbase"}
 FIAT = {"usd"}
 INCOME = {"staking_reward", "pool_reward", "beacon_reward", "proposer_reward", "farming_reward", "exchange_credit",
@@ -95,6 +99,8 @@ class Leg:
     order: str
     kind: str = ""
     note: str = ""
+    row: int = -1  # its row in classified.csv + manual.yaml (as load reads them), for Result.leg_basis
+    realized: Decimal | None = None  # sent to a swap service: its share of the USD value that came back
 
     @property
     def st(self) -> str:
@@ -128,7 +134,7 @@ def load(path: Path, manual: Path | None = None) -> list[Leg]:
     rows = list(csv.DictReader(open(path, newline=""))) + (manual_rows(manual) if manual else [])
     priced = {(r["chain"], r["token_address"]) for r in rows if r["usd_price"] and not r["subtype"].startswith("spam")}
     legs: list[Leg] = []
-    for r in rows:
+    for n, r in enumerate(rows):
         chain, w, asset = r["chain"], r["wallet"], r["token_address"] or r["token"]
         real = asset == "native" or (chain, asset) in priced
         fam = family(r["token"]) if real or chain in EXCHANGES else f"{r['token']}@{asset}"
@@ -138,7 +144,7 @@ def load(path: Path, manual: Path | None = None) -> list[Leg]:
         amt = _dec(r["amount"])
         if amt and (real or not sub.startswith("spam")):
             legs.append(Leg(len(legs), chain, ts, tx, w, acct, r["token"], fam, amt, usd, cls, sub, r["leg_role"],
-                            linked, order))
+                            linked, order, row=n))
         gas = _dec(r["gas_fee_native"])
         if gas:
             legs.append(Leg(len(legs), chain, ts, tx, w, acct, "(gas)", "", -gas,
@@ -373,6 +379,45 @@ class Flag:
     tx: str
 
 
+@dataclass(slots=True)
+class LotPart:
+    """The part of one lot (by lot id: the pieces a lot was split into keep it) that a leg moved."""
+    lot_id: int
+    qty: Decimal
+    cost: Decimal
+    acq: int
+    flag: str = ""
+
+
+@dataclass(slots=True)
+class LegBasis:
+    """What one leg moved, lot by lot (oldest acquisition first)."""
+    parts: list[LotPart] = field(default_factory=list)
+
+    @property
+    def qty(self) -> Decimal:
+        return sum((p.qty for p in self.parts), D0)
+
+    @property
+    def cost(self) -> Decimal:
+        return sum((p.cost for p in self.parts), D0)
+
+    @property
+    def first(self) -> int:
+        return min(p.acq for p in self.parts)
+
+    @property
+    def last(self) -> int:
+        return max(p.acq for p in self.parts)
+
+    def add(self, lot: Lot) -> None:
+        for p in self.parts:
+            if p.lot_id == lot.lot_id and p.acq == lot.acq:
+                p.qty, p.cost = p.qty + lot.qty, p.cost + lot.cost
+                return
+        bisect.insort(self.parts, LotPart(lot.lot_id, lot.qty, lot.cost, lot.acq, lot.flag), key=lambda p: (p.acq, p.lot_id))
+
+
 @dataclass
 class Result:
     disposals: list[Disposal] = field(default_factory=list)
@@ -391,6 +436,10 @@ class Result:
     # parked bucket (open order, stake, vault…) -> account that put coins in -> quantity moved in; and when it first did
     parked_from: dict[str, dict[str, Decimal]] = field(default_factory=dict)
     parked_since: dict[str, int] = field(default_factory=dict)
+    # what each leg moved, lot by lot: (row in classified.csv + manual.yaml, tx) -> LegBasis; fee and gas legs
+    # aside. Outflows: the lots that left (a sale before 2025: the universal lots it used, as filed);
+    # inflows: the lots the account received (carried over by a transfer, or bought/earned by this leg).
+    leg_basis: dict[tuple[int, str], LegBasis] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------------------------------ engine
@@ -429,20 +478,30 @@ class Engine:
         self.res = Result(methods=(pre, post))
 
     # -- primitives --------------------------------------------------------------------------
+    def _rec(self, lg: Leg | None, lots: Iterable[Lot]) -> None:
+        """Add the lots a leg moved to its basis (Result.leg_basis)."""
+        if lg is None or lg.kind == "fee":
+            return
+        key = (lg.row, lg.tx)
+        for lot in lots:
+            if lot.qty > 0:
+                self.res.leg_basis.setdefault(key, LegBasis()).add(lot)
+
     def _maybe_switch(self, ts: int) -> None:
         if not self.switched and ts >= self.boundary:
             self._allocate()
             self.switched = True
 
     def acquire(self, ts: int, acct: str, fam: str, qty: Decimal, cost: Decimal, origin: str, flag: str = "",
-                gift_fmv: Decimal | None = None, inherited: bool = False) -> None:
+                gift_fmv: Decimal | None = None, inherited: bool = False, leg: Leg | None = None) -> None:
         lot = Lot(next(self.ids), qty, cost, ts, origin, flag, gift_fmv, inherited)
+        self._rec(leg, [lot])
         self.wallets.add((acct, fam), lot)
         if not self.switched:
             self.universal.add(("*", fam), replace(lot))
 
     def dispose(self, ts: int, acct: str, fam: str, qty: Decimal, proceeds: Decimal, event: str, tx: str,
-                gift: bool = False) -> None:
+                gift: bool = False, leg: Leg | None = None) -> None:
         if qty <= 0:
             return
         traced = self.wallets.take((acct, fam), qty, ts, event)
@@ -458,6 +517,7 @@ class Engine:
                 lot.cost = lot.cost if share >= lot.cost else lot.gift_fmv if share <= lot.gift_fmv else share
             d = Disposal(ts, acct, fam, lot, share, event, tx, method)
             (self.res.gifts if gift else self.res.disposals).append(d)
+        self._rec(leg, lots)
 
     def _close(self, ts: int, acct: str) -> None:
         """The exchange closed the account: what is still held there leaves the books."""
@@ -481,14 +541,18 @@ class Engine:
                         "approves a loss")
             self.res.flags.append(Flag(ts, acct, fam, qty, cost, what, f"closed:{acct}"))
 
-    def move(self, ts: int, src: str, dst: str, fam: str, qty: Decimal, why: str) -> None:
+    def move(self, ts: int, src: str, dst: str, fam: str, qty: Decimal, why: str,
+             out: Leg | None = None, inn: Leg | None = None) -> None:
         if qty <= 0 or src == dst:
             return
         if dst.startswith(PARKED) and not src.startswith(PARKED):
             by = self.res.parked_from.setdefault(dst, {})
             by[src] = by.get(src, D0) + qty
             self.res.parked_since.setdefault(dst, ts)
-        for lot in self.wallets.take((src, fam), qty, ts, why):
+        lots = self.wallets.take((src, fam), qty, ts, why)
+        self._rec(out, lots)
+        self._rec(inn, lots)
+        for lot in lots:
             self.wallets.add((dst, fam), lot)
 
     # -- 2025-01-01 allocation ------------------------------------------------------------------
@@ -540,6 +604,7 @@ class Engine:
     def run(self, legs: list[Leg]) -> Result:
         pairs = pair_moves(legs)
         swap_services(legs, {id(x) for p in pairs for x in p})
+        swap_proceeds(legs)
         orders = OrderBook(legs)
         groups: dict[tuple[str, str, str], list[Leg]] = defaultdict(list)
         for lg in legs:
@@ -615,14 +680,15 @@ class Engine:
     def _pair(self, o: Leg, i: Leg) -> None:
         q_out, q_in = -o.amount, i.amount
         moved = min(q_out, q_in)
-        self.move(o.ts, o.acct, i.acct, o.fam, moved, f"transfer {o.tx[:16]}")
+        self.move(o.ts, o.acct, i.acct, o.fam, moved, f"transfer {o.tx[:16]}", out=o, inn=i)
         if q_out > q_in:  # the gap was a fee taken in transit
             price = (o.usd / q_out) if o.usd and q_out else D0
-            self.dispose(o.ts, o.acct, o.fam, q_out - q_in, (q_out - q_in) * price, "transfer_fee", o.tx)
+            self.dispose(o.ts, o.acct, o.fam, q_out - q_in, (q_out - q_in) * price, "transfer_fee", o.tx, leg=o)
         elif q_in > q_out:
             extra = q_in - q_out
             price = (i.usd / q_in) if i.usd and q_in else D0
-            self.acquire(i.ts, i.acct, i.fam, extra, extra * price, f"transfer surplus {i.tx[:16]}", "transfer_surplus")
+            self.acquire(i.ts, i.acct, i.fam, extra, extra * price, f"transfer surplus {i.tx[:16]}", "transfer_surplus",
+                         leg=i)
 
     def _group(self, g: list[Leg], paired: set[int], orders: OrderBook, transit: dict[str, deque[Lot]]) -> None:
         fees = [lg for lg in g if lg.kind == "fee"]
@@ -645,7 +711,7 @@ class Engine:
             if lg.kind == "escrow_out":
                 self._escrow_return(lg, orders)
             elif lg.kind == "escrow_in":
-                self.move(lg.ts, lg.acct, orders.key(lg), lg.fam, -lg.amount, f"order {orders.key(lg)}")
+                self.move(lg.ts, lg.acct, orders.key(lg), lg.fam, -lg.amount, f"order {orders.key(lg)}", out=lg)
                 orders.placed(lg)
         consumed: list[tuple[str, str, Decimal, Decimal | None]] = []  # escrow acct, fam, qty, usd
         if orders.keys_for(g) or fill_keys:
@@ -662,14 +728,14 @@ class Engine:
         for lg in sorted(g, key=lambda x: x.kind != "park_in"):  # park before un-park (stake re-splits)
             k = lg.kind
             if k == "income":
-                self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd or D0, f"{lg.st} {lg.tx[:16]}")
+                self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd or D0, f"{lg.st} {lg.tx[:16]}", leg=lg)
                 self.res.income.append(Income(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd or D0,
                                               "unsolicited_dust" if lg.st.startswith("spam") else lg.st, lg.tx))
             elif k == "acquire" and lg.st == "gift_received" and lg.tx in self.gifts:
                 per, start, inherited = self.gifts[lg.tx]
                 fmv = lg.usd or D0
                 self.acquire(start, lg.acct, lg.fam, lg.amount, lg.amount * per, f"{lg.st} {lg.tx[:16]}", lg.st,
-                             gift_fmv=fmv, inherited=inherited)
+                             gift_fmv=fmv, inherited=inherited, leg=lg)
                 what = (f"gift of inherited property: basis ${per:,.2f}/unit (FMV at the date of death "
                         f"{datetime.fromtimestamp(start, UTC):%Y-%m-%d}), always long-term" if inherited else
                         f"gift: donor's basis ${per:,.2f}/unit, holding period from "
@@ -680,7 +746,7 @@ class Engine:
                 self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd, what, lg.tx))
             elif k == "acquire":
                 self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd or D0, f"{lg.st} {lg.tx[:16]}",
-                             "" if lg.st in ("exchanger_swap_in", "purchased_item") else lg.st)
+                             "" if lg.st in ("exchanger_swap_in", "purchased_item") else lg.st, leg=lg)
                 if lg.st == "gift_received":
                     self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd,
                                                "gift received: FMV used as basis (donor's basis unknown; for a "
@@ -689,26 +755,27 @@ class Engine:
                     self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, lg.amount, lg.usd,
                                                f"inflow '{lg.sub}' booked as an acquisition at FMV", lg.tx))
             elif k == "dispose":
-                self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, lg.usd or D0, lg.st, lg.tx)
+                usd = lg.realized if lg.realized is not None and lg.ts >= SWAP_FEE_FROM else lg.usd or D0
+                self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, usd, lg.st, lg.tx, leg=lg)
                 if lg.note:
                     self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, -lg.amount, lg.usd, lg.note, lg.tx))
             elif k == "gift_out":
-                self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, lg.usd or D0, "gift", lg.tx, gift=True)
+                self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, lg.usd or D0, "gift", lg.tx, gift=True, leg=lg)
             elif k == "futures":
                 self._futures(lg)
             elif k == "park_in":
                 key = PARK_IN[lg.st].format(chain=lg.chain, fam=lg.fam, acct=lg.acct, dest=lg.sub.partition(":")[2])
-                self.move(lg.ts, lg.acct, key, lg.fam, -lg.amount, lg.st)
+                self.move(lg.ts, lg.acct, key, lg.fam, -lg.amount, lg.st, out=lg)
             elif k == "park_out":
                 tmpl, typ = PARK_OUT[lg.st]
                 key = tmpl.format(chain=lg.chain, fam=lg.fam, acct=lg.acct)
                 have = self.wallets.qty((key, lg.fam))
                 back = min(have, lg.amount)
-                self.move(lg.ts, key, lg.acct, lg.fam, back, lg.st)
+                self.move(lg.ts, key, lg.acct, lg.fam, back, lg.st, inn=lg)
                 extra = lg.amount - back
                 if extra > 0:
                     price = (lg.usd / lg.amount) if lg.usd else D0
-                    self.acquire(lg.ts, lg.acct, lg.fam, extra, extra * price, f"{typ} {lg.tx[:16]}")
+                    self.acquire(lg.ts, lg.acct, lg.fam, extra, extra * price, f"{typ} {lg.tx[:16]}", leg=lg)
                     self.res.income.append(Income(lg.ts, lg.acct, lg.fam, extra, extra * price, typ, lg.tx))
             elif k in ("move_out", "move_in") and id(lg) not in paired:
                 self._transit(lg, transit)
@@ -716,7 +783,9 @@ class Engine:
     def _transit(self, lg: Leg, transit: dict[str, deque[Lot]]) -> None:
         dq = transit[lg.fam]
         if lg.amount < 0:
-            for lot in self.wallets.take((lg.acct, lg.fam), -lg.amount, lg.ts, f"{lg.sub} {lg.tx[:16]}"):
+            lots = self.wallets.take((lg.acct, lg.fam), -lg.amount, lg.ts, f"{lg.sub} {lg.tx[:16]}")
+            self._rec(lg, lots)
+            for lot in lots:
                 lot.origin = f"{lg.acct} {lg.sub} {_date(lg.ts)} {lg.tx[:16]}"
                 dq.append(lot)
             return
@@ -725,10 +794,12 @@ class Engine:
             lot = dq[0]
             part = dq.popleft() if lot.qty <= need else lot.split(need)
             need -= part.qty
+            self._rec(lg, [part])
             self.wallets.add((lg.acct, lg.fam), part)
         if need > Decimal("1e-12"):
             price = (lg.usd / lg.amount) if lg.usd else D0
-            self.acquire(lg.ts, lg.acct, lg.fam, need, need * price, f"unmatched inflow {lg.tx[:16]}", "unknown_source")
+            self.acquire(lg.ts, lg.acct, lg.fam, need, need * price, f"unmatched inflow {lg.tx[:16]}", "unknown_source",
+                         leg=lg)
             if need * price >= 1:
                 self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, need, need * price,
                                            f"inflow '{lg.sub}' with no matching outflow: basis = FMV on arrival", lg.tx))
@@ -749,6 +820,7 @@ class Engine:
             value = sum((u or D0 for u in out_usd), D0)
         # disposals: proceeds share by FMV weight (or quantity when unpriced); fees reduce proceeds if nothing acquired
         out_items = [(lg.acct, lg.fam, -lg.amount, lg.usd) for lg in outs] + list(consumed)
+        out_legs: list[Leg | None] = [*outs, *[None] * len(consumed)]
         proceeds_total = max(value - (fee_usd if not ins else D0), D0)
         wsum = sum((u or D0 for *_, u in out_items), D0)
         unpriced = [x for x in out_items if not x[3]]
@@ -758,37 +830,38 @@ class Engine:
             priced_total = min(wsum, proceeds_total)
             rest = proceeds_total - priced_total
             uq = sum((x[2] for x in unpriced), D0)
-            for acct, fam, q, u in out_items:
+            for (acct, fam, q, u), ol in zip(out_items, out_legs):
                 p = priced_total * (u / wsum) if u else (rest * q / uq if uq else rest / len(unpriced))
-                self.dispose(g[0].ts, acct, fam, q, p, "trade", g[0].tx)
+                self.dispose(g[0].ts, acct, fam, q, p, "trade", g[0].tx, leg=ol)
             out_items = []
-        for acct, fam, q, u in out_items:
+        for (acct, fam, q, u), ol in zip(out_items, out_legs):
             share = (u or D0) / wsum if wsum else Decimal(1) / len(out_items)
-            self.dispose(g[0].ts, acct, fam, q, proceeds_total * share, "trade", g[0].tx)
+            self.dispose(g[0].ts, acct, fam, q, proceeds_total * share, "trade", g[0].tx, leg=ol)
         basis_total = value + fee_usd if ins else D0
         isum = sum((u or D0 for u in in_usd), D0)
         for lg in ins:
             share = (lg.usd or D0) / isum if isum else Decimal(1) / len(ins)
-            self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, basis_total * share, f"trade {lg.tx[:16]}")
+            self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, basis_total * share, f"trade {lg.tx[:16]}", leg=lg)
 
     def _futures(self, lg: Leg) -> None:
         usd = lg.usd or D0
         if lg.amount > 0:
-            self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, usd, f"futures pnl {lg.tx[:16]}")
+            self.acquire(lg.ts, lg.acct, lg.fam, lg.amount, usd, f"futures pnl {lg.tx[:16]}", leg=lg)
             self.res.futures.append(Income(lg.ts, lg.acct, lg.fam, lg.amount, usd, lg.st, lg.tx))
         else:  # loss/fee settled in coin: the coin is disposed at FMV, the contract loss is the FMV
-            self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, usd, "futures_settlement", lg.tx)
+            self.dispose(lg.ts, lg.acct, lg.fam, -lg.amount, usd, "futures_settlement", lg.tx, leg=lg)
             self.res.futures.append(Income(lg.ts, lg.acct, lg.fam, lg.amount, -usd, lg.st, lg.tx))
 
     def _escrow_return(self, lg: Leg, orders: OrderBook) -> None:
         key = orders.key(lg)
         have = self.wallets.qty((key, lg.fam))
         back = min(have, lg.amount)
-        self.move(lg.ts, key, lg.acct, lg.fam, back, "order refund")
+        self.move(lg.ts, key, lg.acct, lg.fam, back, "order refund", inn=lg)
         if lg.amount - back > Decimal("1e-12"):
             extra = lg.amount - back
             price = (lg.usd / lg.amount) if lg.usd else D0
-            self.acquire(lg.ts, lg.acct, lg.fam, extra, extra * price, f"order return {lg.tx[:16]}", "order_return_surplus")
+            self.acquire(lg.ts, lg.acct, lg.fam, extra, extra * price, f"order return {lg.tx[:16]}", "order_return_surplus",
+                         leg=lg)
             if extra * price >= 1:
                 self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, extra, extra * price,
                                            "order refund larger than the escrowed amount: surplus at FMV", lg.tx))
@@ -919,10 +992,38 @@ def swap_services(legs: list[Leg], paired: set[int]) -> int:
         if best is not None:
             used.add(id(best))
             o.kind, best.kind = "dispose", "acquire"
+            o.realized = best.usd
             o.note = best.note = (f"assumed swap via a service: {-o.amount:f} {o.fam.upper()} ({o.acct}) -> "
                                   f"{best.amount:f} {best.fam.upper()} ({best.acct})")
             n += 1
     return n
+
+
+def swap_proceeds(legs: list[Leg]) -> None:
+    """Swap-service sides (exchanger_swap_out/in) tied by linked tx hash: each coin sent gets its share (by its own
+    value) of the value received, as Leg.realized. Skipped when either side is unpriced."""
+    parent: dict[str, str] = {}
+
+    def root(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = x = parent[parent[x]]
+        return x
+
+    sides = [lg for lg in legs if lg.kind in ("dispose", "acquire") and lg.st in ("exchanger_swap_out", "exchanger_swap_in")]
+    for lg in sides:
+        if lg.linked:
+            parent[root(lg.tx)] = root(lg.linked)
+    groups: dict[str, list[Leg]] = defaultdict(list)
+    for lg in sides:
+        groups[root(lg.tx)].append(lg)
+    for g in groups.values():
+        outs = [lg for lg in g if lg.st == "exchanger_swap_out"]
+        ins = [lg for lg in g if lg.st == "exchanger_swap_in"]
+        if not outs or not ins or not all(lg.usd for lg in g):
+            continue
+        got, sent = sum((lg.usd or D0 for lg in ins), D0), sum((lg.usd or D0 for lg in outs), D0)
+        for lg in outs:
+            lg.realized = got * (lg.usd or D0) / sent
 
 
 # ------------------------------------------------------------------------------------------ report

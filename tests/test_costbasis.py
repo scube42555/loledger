@@ -20,7 +20,7 @@ def leg(when: str, acct: str, fam: str, amount: str, usd: str | None, cls: str, 
     global _n
     _n += 1
     lg = Leg(_n, "Chain", ts(when), tx or f"tx{_n}", acct, acct, fam.upper(), fam, D(amount),
-             None if usd is None else D(usd), cls, sub, role, linked, order)
+             None if usd is None else D(usd), cls, sub, role, linked, order, row=_n)
     lg.kind = kind(lg)
     return lg
 
@@ -67,6 +67,23 @@ def test_transfer_carries_basis_and_the_fee_is_a_small_sale() -> None:
     fee, sale = sorted(res.disposals, key=lambda d: d.ts)
     assert fee.event == "transfer_fee" and fee.lot.qty == D("0.01") and fee.lot.cost == D(1) and fee.proceeds == D("1.5")
     assert sale.acct == "B" and sale.lot.cost == D(99) and sale.lot.acq == ts("2025-01-02")
+    # per-leg basis: the send carries the whole lot (incl. the part taken as a fee), the receipt what arrived
+    bought = ts("2025-01-02")
+    got = {(lg.tx, lg.acct, lg.fam, lg.amount > 0): [(p.qty, p.cost, p.acq) for p in res.leg_basis[(lg.row, lg.tx)].parts]
+           for lg in legs if (lg.row, lg.tx) in res.leg_basis}
+    # the send: 0.99 moved + 0.01 taken as the transit fee, all from the one lot
+    assert got[(t, "A", "btc", False)] == [(D(1), D(100), bought)]
+    assert got[(t, "B", "btc", True)] == [(D("0.99"), D(99), bought)]
+    assert got[("sell2025-03-01B", "B", "btc", False)] == [(D("0.99"), D(99), bought)]
+    assert got[("buy2025-01-02A", "A", "btc", True)] == [(D(1), D(100), bought)]
+
+
+def test_leg_basis_spans_the_acquisition_dates_of_the_lots_moved() -> None:
+    legs = buy("2025-01-02", "A", "1", "100") + buy("2025-02-03", "A", "1", "300") + sell("2025-04-01", "A", "2", "500")
+    sold = next(lg for lg in legs if lg.tx == "sell2025-04-01A" and lg.fam == "btc")
+    b = Engine().run(legs).leg_basis[(sold.row, sold.tx)]
+    assert (b.qty, b.cost, b.first, b.last) == (D(2), D(400), ts("2025-01-02"), ts("2025-02-03"))
+    assert [(p.qty, p.cost, p.acq) for p in b.parts] == [(D(1), D(100), ts("2025-01-02")), (D(1), D(300), ts("2025-02-03"))]
 
 
 def test_order_escrow_fill_consumes_only_what_the_refund_does_not_return() -> None:
@@ -192,3 +209,17 @@ def test_deepbook_deposit_fill_and_withdraw_in_one_tx() -> None:
     assert held.get(("W", "usdc")) == D(20) and not held.get(("BM", "usdc")) and not held.get(("BM", "sui"))
     assert [(lot.cost, lot.flag) for lot in res.holdings[("W", "usdc")]] == [(D(20), "")]  # not a missing-basis lot
     assert not res.flags
+
+
+def test_swap_service_cut_is_a_loss_on_the_coin_sent_from_2026_only() -> None:
+    def swap(day: str, tag: str) -> list[Leg]:
+        return buy(f"{day[:4]}-01-02", "A", "1", "100") + [
+            leg(day, "A", "btc", "-1", "120", "TRANSFER", "exchanger_swap_out", tx=f"o{tag}", linked=f"i{tag}"),
+            leg(day, "X", "usdt", "117", "117", "TRANSFER", "exchanger_swap_in", tx=f"i{tag}", linked=f"o{tag}"),
+        ]
+
+    for day, proceeds in (("2025-06-01", D(120)), ("2026-06-01", D(117))):  # 2025 as filed; 2026: what came back
+        res = Engine().run(swap(day, day))
+        (d,) = [x for x in res.disposals if x.event == "exchanger_swap_out"]
+        assert d.proceeds == proceeds and d.lot.cost == D(100)
+        assert res.holdings[("X", "usdt")][0].cost == D(117)  # the coin received: its own value either way

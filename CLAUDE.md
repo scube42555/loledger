@@ -219,8 +219,14 @@ After classification:
     grouped into one transaction per (chain, tx, account), given a plain-language type (`kind_of`), and filtered
     server-side from GET params (account, chain, asset, type: each repeatable = any of them, via the checkbox
     dropdowns; date range, USD value, search, spam), 100 per page. Subtype wins over the generic transfer
-    classes in `kind_of` (bridges -> Bridge, swap-service legs -> Trade).
+    classes in `kind_of` (bridges -> Bridge, swap-service legs -> Swap via service). `_swap_sides` ties a
+    swap service's two sides together by linked tx hash (`Tx.other`, shown under each one's movement) and calls the pair
+    Deposit (swap) when it lands on one of the user's exchanges, Withdrawal (swap) when it left one.
     `/transactions.csv` downloads the filtered set, one row per leg. Built once per load (`AppData.transactions`).
+    Each leg shows its cost basis and the lots behind it (quantity, acquired, basis each; `Result.leg_basis`, recorded
+    by the engine per (row in classified.csv + manual.yaml as `costbasis.load` reads them, tx) from the lots each
+    move/sale/acquisition used; a sale before 2025 uses the universal lots, as filed; fee and gas legs aside). Pieces
+    of one lot (same lot id, which splits keep) are merged.
   - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
     on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
     within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the
@@ -258,6 +264,9 @@ After classification:
 - **Gifts received** use FMV on arrival unless `tax_profile.yaml` `gifts_received` gives the donor's basis
   (inherited by the donor: FMV at death, always long-term, "INHERITED" in 8949 col (b)). When the gift was worth
   less than that basis, sales follow IRC 1015's dual-basis rule (`Engine.dispose`).
+- **Swap services** (`exchanger_swap_out/in`, and the engine's assumed swaps): the coin sent is a sale. From 2026-01-01
+  (`SWAP_FEE_FROM`) its proceeds are the value received (`Leg.realized`, `swap_proceeds`), so the service's cut is a
+  loss; before that, its own value, as 2024 and 2025 were filed. The coin received is booked at its own value.
 - **Not taxable:** bridges, wraps (ETH↔WETH) and transfers between own wallets. DEX limit orders are
   placement → fill, not withdraw/deposit.
 - **ETH validator income** is booked at each withdrawal sweep, with no daily accrual. Solana and Cardano

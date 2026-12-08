@@ -112,6 +112,40 @@ def test_filters_take_several_values_per_field() -> None:
 
 
 def test_swap_service_and_bridge_transfers_get_their_own_types() -> None:
-    assert kind_of("TRANSFER", "exchanger_swap_out") == kind_of("TRANSFER", "exchanger_swap_in") == "Trade"
+    assert kind_of("TRANSFER", "exchanger_swap_out") == kind_of("TRANSFER", "exchanger_swap_in") == "Swap via service"
     assert kind_of("TRANSFER", "bridge_in") == kind_of("INTERNAL_TRANSFER", "bridge_out") == "Bridge"
     assert kind_of("TRANSFER", "to_eoa") == "Transfer"
+
+
+def test_each_leg_gets_the_lots_of_its_own_row() -> None:
+    from loledger.costbasis import LegBasis, LotPart
+
+    day = 86400
+    basis = {(0, "o1"): LegBasis([LotPart(1, Decimal(40), Decimal(40), 1_600_000_000),
+                                  LotPart(2, Decimal(60), Decimal(60), 1_600_000_000 + 30 * day)]),
+             (3, "o1"): LegBasis([LotPart(3, Decimal("0.001"), Decimal(49), 1_700_000_000)]),
+             (4, "o1"): LegBasis([LotPart(4, Decimal("0.00001"), Decimal(1), 1_700_000_000)]),  # fee: not shown
+             (5, "o1"): LegBasis([LotPart(5, Decimal(1), Decimal(1), 1_700_000_000)])}  # another tx's row: ignored
+    o1 = next(t for t in build(ROWS, lambda a: a, {"Ethereum": "ETH"}, basis) if t.tx == "o1")
+    assert [(lg.token, lg.basis) for lg in o1.legs] == [("USDT", Decimal(100)), ("BTC", None), ("USDT", None),
+                                                        ("BTC", Decimal(49)), ("BTC", None)]
+    assert [lg.acquired_text for lg in o1.legs] == ["2020-09-13 – 2020-10-13", "", "", "2023-11-14", ""]
+    head, first = to_csv([o1]).decode().splitlines()[:2]
+    assert "cost_basis_usd,date_acquired,lots" in head and "2020-09-13 to 2020-10-13" in first
+    assert "40 2020-09-13 $40.00; 60 2020-10-13 $60.00" in first
+
+
+def test_swap_service_sides_point_at_each_other_and_a_swap_into_an_exchange_is_a_deposit() -> None:
+    def side(tx: str, ts: int, token: str, amount: str, sub: str, linked: str, chain: str, wallet: str) -> dict[str, str]:
+        r = _row(tx, ts, token, amount, amount, cls="TRANSFER", sub=sub, chain=chain, wallet=wallet)
+        r["linked_tx_hash"] = linked
+        return r
+
+    rows = [side("0xs", 100, "USDC", "-10014.73", "exchanger_swap_out", "okx:d", "Ethereum", "0xabc"),
+            side("okx:d", 800, "USDT", "10001", "exchanger_swap_in", "0xs", "OKX", "okx:account"),
+            side("0xa", 900, "AVAX", "-1.29", "exchanger_swap_out", "k1", "Avalanche", "0xabc"),
+            side("k1", 950, "KAS", "359", "exchanger_swap_in", "0xa", "Kaspa", "kaspa:q")]
+    txs = {t.tx: t for t in build(rows, lambda a: a, {})}
+    assert (txs["0xs"].kind, txs["okx:d"].kind) == ("Deposit (swap)", "Deposit (swap)")
+    assert (txs["0xa"].kind, txs["k1"].kind) == ("Swap via service", "Swap via service")
+    assert txs["0xs"].other == [txs["okx:d"]] and txs["okx:d"].other == [txs["0xs"]]

@@ -144,7 +144,8 @@ h3.sub { margin-top: 18px; }
 .t.txs td { vertical-align: top; }
 .nowrap { white-space: nowrap; }
 .chip.kind { margin-left: 0; white-space: nowrap; }
-.chip.kind[data-k="Trade"], .chip.kind[data-k^="Order"] { color: var(--accent); }
+.chip.kind[data-k="Trade"], .chip.kind[data-k^="Order"], .chip.kind[data-k$="(swap)"],
+.chip.kind[data-k="Swap via service"] { color: var(--accent); }
 .chip.kind[data-k="Income"] { color: var(--pos); }
 .chip.kind[data-k="Spam"], .chip.kind[data-k="Failed"] { color: var(--neg); }
 .chip.kind[data-k="Needs sync"] { background: var(--warn-bg); border: 1px solid var(--warn-line); }
@@ -205,3 +206,8 @@ select.mini { font: inherit; font-size: 12px; color: var(--accent); background: 
 .xid-open { word-break: break-all; white-space: normal; }
 .xid-btn { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 0.2em; font-size: 0.85em; }
 .xid-btn:hover, .xid-btn.on { color: var(--accent, inherit); }
+
+/* Transactions: the lots one leg moved */
+details.lots summary { cursor: pointer; color: var(--accent, inherit); }
+details.lots table { margin: .3rem 0 0; width: auto; }
+details.lots td, details.lots th { padding: .15rem .5rem; }

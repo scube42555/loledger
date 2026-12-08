@@ -13,14 +13,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ..config import display_address
-from ..costbasis import account
+from ..costbasis import EXCHANGES, LegBasis, LotPart, account
 from .data import INCOME_CATEGORY
 
 D0 = Decimal(0)
 PAGE = 100
 
 # Type shown on the page, in the order of the filter dropdown.
-KINDS = ["Trade", "Order placed", "Order filled", "Order cancelled", "Income", "Own transfer", "Transfer",
+KINDS = ["Trade", "Swap via service", "Deposit (swap)", "Withdrawal (swap)", "Order placed", "Order filled", "Order cancelled", "Income", "Own transfer", "Transfer",
          "Purchase", "Card top-up", "Fiat deposit", "Fiat withdrawal", "Bridge", "Wrap", "Liquidity", "Staking", "Futures", "Fee", "Gift",
          "Other", "Needs sync", "Failed", "Spam"]
 # Which leg decides a transaction's type when its legs disagree (e.g. a swap with a fee leg).
@@ -45,8 +45,8 @@ def kind_of(cls: str, sub: str) -> str:
     if cls.startswith("LP_"):
         return "Liquidity"
     # what the subtype says beats the generic transfer classifications below
-    if sub.startswith("exchanger_swap"):  # a cross-chain swap through a swap service: send here, receive there
-        return "Trade"
+    if sub.startswith("exchanger_swap"):  # a swap through a swap service: send here, receive there (see _swap_sides)
+        return "Swap via service"
     if sub.startswith("bridge"):
         return "Bridge"
     if cls == "INTERNAL_TRANSFER":
@@ -93,6 +93,25 @@ class TxLeg:
     reason: str
     linked: str
     confidence: str
+    basis: Decimal | None = None  # USD cost basis of the units this leg moved (engine's lots); None = not tracked
+    lots: list[LotPart] = field(default_factory=list)  # those units lot by lot, oldest first
+
+    @property
+    def acquired_text(self) -> str:
+        """'2024-03-01', or 'first – last' when the leg moved lots bought on different days."""
+        if not self.lots:
+            return ""
+        a, b = (_day(x) for x in (self.lots[0].acq, max(p.acq for p in self.lots)))
+        return a if a == b else f"{a} – {b}"
+
+    @property
+    def lots_text(self) -> str:
+        """Every lot, for the CSV: 'qty acquired $basis' joined by '; '."""
+        return "; ".join(f"{p.qty.normalize():f} {_day(p.acq)} ${p.cost:.2f}{' ' + p.flag if p.flag else ''}" for p in self.lots)
+
+
+def _day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
 
 
 @dataclass(slots=True)
@@ -108,6 +127,7 @@ class Tx:
     gas_native: Decimal | None = None
     gas_usd: Decimal | None = None
     gas_symbol: str = ""
+    other: list[Tx] = field(default_factory=list)  # a swap service's other side: what was sent for / received from it
 
     @property
     def when(self) -> datetime:
@@ -163,11 +183,13 @@ class Tx:
                                                           for lg in self.legs)]).lower()
 
 
-def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], natives: Mapping[str, str]) -> list[Tx]:
-    """Group rows into transactions, newest first."""
+def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], natives: Mapping[str, str],
+          basis: Mapping[tuple[int, str], LegBasis] | None = None) -> list[Tx]:
+    """Group rows into transactions, newest first. basis: costbasis Result.leg_basis (rows in the order
+    costbasis.load reads them)."""
     groups: dict[tuple[str, str, str], Tx] = {}
     first_cls: dict[tuple[str, str, str], list[tuple[str, str]]] = defaultdict(list)
-    for r in rows:
+    for n, r in enumerate(rows):
         chain, w = r["chain"], r["wallet"]
         acct = account(chain, w)
         key = (chain, r["tx_hash"], acct)
@@ -181,6 +203,9 @@ def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], nativ
             t.legs.append(TxLeg(r["token"] or "?", amt, usd, r.get("leg_role", ""), r["classification"], r["subtype"],
                                 r.get("counterparty", ""), r.get("reason", ""), r.get("linked_tx_hash", ""),
                                 r.get("confidence", "")))
+            hit = basis.get((n, r["tx_hash"])) if basis and r.get("leg_role") not in ("fee", "gas") else None
+            if hit is not None:
+                t.legs[-1].basis, t.legs[-1].lots = hit.cost, list(hit.parts)
         first_cls[key].append((r["classification"], r["subtype"]))
         g, gu = _dec(r.get("gas_fee_native", "")), _dec(r.get("gas_fee_usd", ""))
         if g:
@@ -193,9 +218,29 @@ def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], nativ
         if all(s.startswith("spam") for _, s in cs):
             sub = cs[0][1]
         t.kind, t.sub = kind_of(cls, sub), sub
+    _swap_sides(groups.values())
     # newest first; at the same time the receipt above its send (it completed the transfer), oldest-first reverses
     return sorted(groups.values(), key=lambda t: (-t.ts, -t.direction, t.chain, t.tx))
 
+
+def _swap_sides(txs: Iterable[Tx]) -> None:
+    """Tie each side of a swap through a service to the other (by linked tx hash), so either shows both, and name
+    the pair by where it went: into one of the user's exchange accounts, a deposit; out of one, a withdrawal."""
+    by_hash: dict[str, list[Tx]] = defaultdict(list)
+    swaps = [t for t in txs if t.sub.startswith("exchanger_swap")]
+    for t in swaps:
+        by_hash[t.tx].append(t)
+    for t in swaps:
+        linked = {lg.linked for lg in t.legs if lg.sub.startswith("exchanger_swap") and lg.linked}
+        t.other = [o for h in sorted(linked) for o in by_hash.get(h, []) if o is not t]
+    for t in swaps:
+        out = t.sub.endswith("_out")
+        sends = [t] if out else [o for o in t.other if o.sub.endswith("_out")]
+        gets = [o for o in t.other if o.sub.endswith("_in")] if out else [t]
+        if any(x.chain in EXCHANGES for x in gets):
+            t.kind = "Deposit (swap)"
+        elif any(x.chain in EXCHANGES for x in sends):
+            t.kind = "Withdrawal (swap)"
 
 
 @dataclass
@@ -279,11 +324,16 @@ def to_csv(txs: Iterable[Tx]) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["date_utc", "chain", "account", "type", "subtype", "tx_hash", "token", "amount", "usd_value", "role",
-                "classification", "counterparty", "gas_fee_native", "gas_fee_usd", "reason"])
+                "classification", "counterparty", "gas_fee_native", "gas_fee_usd", "cost_basis_usd", "date_acquired",
+                "lots",
+                "reason"])
     for t in txs:
         for i, lg in enumerate(t.legs or [TxLeg("", D0, None, "", "", t.sub, "", "", "", "")]):
             w.writerow([t.when.strftime("%Y-%m-%d %H:%M:%S"), t.chain, t.label, t.kind, lg.sub, t.tx, lg.token,
                         f"{lg.amount:f}", "" if lg.usd is None else f"{lg.usd:f}", lg.role, lg.cls, display_address(lg.counterparty),
                         "" if i or t.gas_native is None else f"{t.gas_native:f}",
-                        "" if i or t.gas_usd is None else f"{t.gas_usd:f}", lg.reason])
+                        "" if i or t.gas_usd is None else f"{t.gas_usd:f}",
+                        "" if lg.basis is None else f"{lg.basis:.2f}", lg.acquired_text.replace(" – ", " to "),
+                        lg.lots_text,
+                        lg.reason])
     return buf.getvalue().encode()

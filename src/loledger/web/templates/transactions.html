@@ -59,7 +59,10 @@
         <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span></td>
         <td>{% for lg in t.summary[:3] %}<div>{{ amt(lg) }}</div>{% endfor %}
           {% if t.summary|length > 3 %}<div class="muted small">+ {{ t.summary|length - 3 }} more</div>{% endif %}
-          {% if not t.summary %}<span class="muted">—</span>{% endif %}</td>
+          {% if not t.summary %}<span class="muted">—</span>{% endif %}
+          {% for o in t.other %}<div class="muted small swapside">{{ '← for' if o.sub.endswith('_out') else '→ got' }}
+            {% for lg in o.summary[:2] %}{{ amt(lg) }}{{ ',' if not loop.last }} {% endfor %}·
+            <a href="{{ url_for('transactions', q=o.tx) }}" onclick="event.stopPropagation()" title="Show that side ({{ o.when.strftime('%Y-%m-%d %H:%M') }} UTC)">{{ o.label }}</a></div>{% endfor %}</td>
         <td class="r">{{ t.value|money if t.value else '—' }}</td>
         <td class="r">{{ t.fee_usd|money if t.fee_usd else '—' }}</td>
         <td><code class="addr" title="{{ t.tx }}">{{ t.tx[:12] }}{{ '…' if t.tx|length > 12 }}</code>
@@ -67,16 +70,22 @@
       </tr>
       <tr class="holders" id="d-{{ id }}" hidden><td colspan="7">
         <table class="t compact inner">
-          <thead><tr><th>Leg</th><th>Amount</th><th class="r">USD</th><th>Classification</th><th>Counterparty</th><th>Why</th></tr></thead>
+          <thead><tr><th>Leg</th><th>Amount</th><th class="r">USD</th><th class="r" title="Cost basis of the units this leg moved: what left (a sale before 2025 uses the universal HIFO lots, as filed) or what arrived (carried over by a transfer, or the cost of a purchase)">Cost basis</th><th title="Acquisition date of the lots this leg moved (a range when they were bought on different days)">Acquired</th><th>Classification</th><th>Counterparty</th><th>Why</th></tr></thead>
           <tbody>
           {% for lg in t.legs %}
             <tr><td>{{ lg.role or '—' }}</td><td class="nowrap">{{ amt(lg) }}</td>
               <td class="r">{{ lg.usd|abs|money if lg.usd is not none else '—' }}</td>
+              <td class="r">{{ lg.basis|money if lg.basis is not none else '—' }}</td>
+              <td class="nowrap">{% if lg.lots|length > 1 %}<details class="lots"><summary>{{ lg.lots|length }} lots · {{ lg.acquired_text }}</summary>
+                <table class="t compact"><thead><tr><th class="r">Quantity</th><th>Acquired</th><th class="r">Basis</th></tr></thead><tbody>
+                {% for p in lg.lots %}<tr><td class="r">{{ p.qty|qty }}</td><td>{{ p.acq|datefmt }}{% if p.flag %} <span class="chip warn" title="{{ p.flag }}">{{ p.flag|replace('_', ' ') }}</span>{% endif %}</td><td class="r">{{ p.cost|money }}</td></tr>{% endfor %}
+                </tbody></table></details>
+              {% else %}{{ lg.acquired_text or '—' }}{% if lg.lots and lg.lots[0].flag %} <span class="chip warn" title="{{ lg.lots[0].flag }}">{{ lg.lots[0].flag|replace('_', ' ') }}</span>{% endif %}{% endif %}</td>
               <td>{{ lg.cls }}{% if lg.sub %} <span class="muted">· {{ lg.sub }}</span>{% endif %}
                 {% if lg.confidence and lg.confidence not in ('1.0', '1.00', '1') %}<span class="chip warn" title="Heuristic match">conf {{ lg.confidence }}</span>{% endif %}</td>
               {% set cp = lg.counterparty|addr %}<td><code class="addr" title="{{ cp }}">{{ cp[:14] }}{{ '…' if cp|length > 14 }}</code></td>
               <td class="small">{{ lg.reason }}{% if lg.linked %}<div class="muted">linked: <code class="addr">{{ lg.linked }}</code></div>{% endif %}</td></tr>
-          {% else %}<tr><td colspan="6" class="muted">No token movement (fee only).</td></tr>{% endfor %}
+          {% else %}<tr><td colspan="8" class="muted">No token movement (fee only).</td></tr>{% endfor %}
           </tbody>
         </table>
         <p class="muted small">{{ t.chain }} · <code class="addr">{{ t.tx }}</code>
