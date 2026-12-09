@@ -307,7 +307,7 @@ class AppData:
                 with open(self.root / "classified.csv", newline="") as f:
                     rows = list(csv.DictReader(f)) + manual_rows(self.root / "manual.yaml")
                 natives = {c.name: c.native_symbol for c in self.settings.chains.values()}
-                self._txs = build(rows, self.label, natives, self.res.leg_basis)
+                self._txs = build(rows, self.label, natives, self.res.leg_basis, self.res.unpaired)
             return self._txs
 
     def unpaired(self) -> dict[str, list[Any]]:

@@ -440,6 +440,9 @@ class Result:
     # aside. Outflows: the lots that left (a sale before 2025: the universal lots it used, as filed);
     # inflows: the lots the account received (carried over by a transfer, or bought/earned by this leg).
     leg_basis: dict[tuple[int, str], LegBasis] = field(default_factory=dict)
+    # transfers with no other side, by leg (row, tx): -1 = sent to an address not in the list and never came back,
+    # +1 = arrived with no matching send (basis = value on arrival) -> (sign, quantity unpaired, USD basis)
+    unpaired: dict[tuple[int, str], tuple[int, Decimal, Decimal]] = field(default_factory=dict)
 
 
 # ------------------------------------------------------------------------------------------ engine
@@ -476,6 +479,7 @@ class Engine:
         self.switched = False
         self.ids = itertools.count(1)
         self.res = Result(methods=(pre, post))
+        self._transit_src: dict[int, tuple[int, str]] = {}  # id(lot in transit) -> the leg (row, tx) that sent it
 
     # -- primitives --------------------------------------------------------------------------
     def _rec(self, lg: Leg | None, lots: Iterable[Lot]) -> None:
@@ -648,6 +652,9 @@ class Engine:
         for fam, dq in transit_by_fam.items():
             for lot in dq:
                 if lot.qty > 0:
+                    if (src := self._transit_src.get(id(lot))) is not None:
+                        _s, q, c = self.res.unpaired.get(src, (-1, D0, D0))
+                        self.res.unpaired[src] = (-1, q + lot.qty, c + lot.cost)
                     self.res.flags.append(Flag(lot.acq, "transit", fam, lot.qty, lot.cost,
                                                "left custody to an unknown address and never came back: "
                                                "basis carried out of the books (no gain/loss booked)", lot.origin))
@@ -787,6 +794,7 @@ class Engine:
             self._rec(lg, lots)
             for lot in lots:
                 lot.origin = f"{lg.acct} {lg.sub} {_date(lg.ts)} {lg.tx[:16]}"
+                self._transit_src[id(lot)] = (lg.row, lg.tx)
                 dq.append(lot)
             return
         need = lg.amount
@@ -800,6 +808,7 @@ class Engine:
             price = (lg.usd / lg.amount) if lg.usd else D0
             self.acquire(lg.ts, lg.acct, lg.fam, need, need * price, f"unmatched inflow {lg.tx[:16]}", "unknown_source",
                          leg=lg)
+            self.res.unpaired[(lg.row, lg.tx)] = (1, need, need * price)
             if need * price >= 1:
                 self.res.flags.append(Flag(lg.ts, lg.acct, lg.fam, need, need * price,
                                            f"inflow '{lg.sub}' with no matching outflow: basis = FMV on arrival", lg.tx))

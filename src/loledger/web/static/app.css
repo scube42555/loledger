@@ -213,3 +213,6 @@ details.lots td, details.lots th { padding: .15rem .5rem; }
 
 /* Transactions: the arrow before a swap's other side (at small size it reads as a dash) */
 .swapside .arrow { width: 1.15em; height: .85em; vertical-align: -0.05em; }
+
+/* Transactions: a transfer with no other side */
+.unpaired-note { margin-top: .2rem; color: var(--neg); }

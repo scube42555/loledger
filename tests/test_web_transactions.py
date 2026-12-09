@@ -158,3 +158,24 @@ def test_gas_is_a_fee_leg_in_the_details() -> None:
     assert (gas.token, gas.amount, gas.usd, gas.role, gas.sub) == ("ETH", Decimal("-0.0001"), Decimal("0.50"), "fee",
                                                                     "network fee (gas)")
     assert len(r1.detail_legs) == len(r1.legs) + 1 and r1.value == Decimal(30)  # not counted in the value
+
+
+def test_unpaired_filter_and_destination_address() -> None:
+    rows = [_row("w1", 100, "USDT", "-50.42", "-50.47", cls="TRANSFER", sub="withdrawal_to_chain", chain="Binance.US",
+                 wallet="binanceus:account"),
+            _row("d1", 200, "USDC", "9989.9", "9986.68", cls="TRANSFER", sub="deposit_from_chain", chain="OKX",
+                 wallet="okx:account"),
+            _row("t1", 300, "ETH", "-1", "-3000", cls="INTERNAL_TRANSFER", sub="to_wallet")]
+    rows[0]["withdrawal_address"] = "0xdest"
+    unp = {(0, "w1"): (-1, Decimal("50.42"), Decimal("50.45")), (1, "d1"): (1, Decimal("9989.9"), Decimal("9986.68"))}
+    txs = build(rows, lambda a: a, {}, None, unp)
+
+    def pick(v: str) -> list[str]:
+        return [t.tx for t in Filters.parse({"unpaired": v}).apply(txs)]
+
+    assert (pick("out"), pick("in"), pick("any"), pick("")) == (["w1"], ["d1"], ["d1", "w1"], ["t1", "d1", "w1"])
+    assert [t.tx for t in Filters.parse({"unpaired": "any", "sort": "unpaired"}).apply(txs)] == ["d1", "w1"]
+    w1 = next(t for t in txs if t.tx == "w1")
+    assert w1.unpaired_usd == Decimal("50.47")
+    assert w1.legs[0].counterparty == "0xdest"  # an exchange withdrawal shows where it went
+    assert "sent, never reached a known account: 50.42" in to_csv([w1]).decode()

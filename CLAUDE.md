@@ -227,6 +227,9 @@ After classification:
     by the engine per (row in classified.csv + manual.yaml as `costbasis.load` reads them, tx) from the lots each
     move/sale/acquisition used; a sale before 2025 uses the universal lots, as filed; fee and gas legs aside). Pieces
     of one lot (same lot id, which splits keep) are merged.
+    The Unpaired filter (`unpaired=out|in|any`, sort `unpaired` = largest unpaired part) lists transfers with no other
+    side: `Result.unpaired` per leg (row, tx): sends whose lots stayed in transit to the end (-1), receipts booked as
+    unknown_source (+1). An exchange withdrawal's counterparty shows its `withdrawal_address` when the export has one.
   - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
     on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
     within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the

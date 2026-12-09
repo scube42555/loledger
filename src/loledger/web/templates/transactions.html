@@ -38,6 +38,14 @@
       <option value="new" {{ 'selected' if f.sort == 'new' }}>Newest first</option>
       <option value="old" {{ 'selected' if f.sort == 'old' }}>Oldest first</option>
       <option value="value" {{ 'selected' if f.sort == 'value' }}>Largest value</option>
+      <option value="unpaired" {{ 'selected' if f.sort == 'unpaired' }}>Largest unpaired part</option>
+    </select></label>
+  <label title="Transfers with no other side in your records">Unpaired
+    <select class="input" name="unpaired">
+      <option value="" {{ 'selected' if not f.unpaired }}>—</option>
+      <option value="out" {{ 'selected' if f.unpaired == 'out' }}>Sends that never reached a known account</option>
+      <option value="in" {{ 'selected' if f.unpaired == 'in' }}>Receipts with no matching send</option>
+      <option value="any" {{ 'selected' if f.unpaired == 'any' }}>Either</option>
     </select></label>
   <label class="row"><input type="checkbox" name="spam" value="1" {{ 'checked' if f.spam }}> Include spam</label>
   <div class="actions">
@@ -56,7 +64,8 @@
       <tr class="asset" onclick="toggleDetail('{{ id }}')" title="Show every leg">
         <td class="nowrap"><span class="caret" id="c-{{ id }}">▸</span>{{ t.when.strftime('%Y-%m-%d %H:%M') }}</td>
         <td class="acct"><a href="{{ url_for('transactions') }}?{{ qs(account=t.acct) }}" onclick="event.stopPropagation()" title="{{ t.label }} — show only this account">{{ t.label }}</a>{{ t.label|xbtn(t.acct) }}</td>
-        <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span></td>
+        <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span>
+          {% for lg in t.unpaired_legs %}<div><span class="chip warn" title="{{ 'Sent to an address not in your list; it never reached any of your accounts' if lg.unpaired[0] < 0 else 'Arrived with no matching send from your accounts: basis = value on arrival' }}">unpaired {{ 'send' if lg.unpaired[0] < 0 else 'receipt' }}: {{ lg.unpaired[1]|qty }} {{ lg.token }}</span></div>{% endfor %}</td>
         <td>{% for lg in t.summary[:3] %}<div>{{ amt(lg) }}</div>{% endfor %}
           {% if t.summary|length > 3 %}<div class="muted small">+ {{ t.summary|length - 3 }} more</div>{% endif %}
           {% if not t.summary %}<span class="muted">—</span>{% endif %}
@@ -83,8 +92,8 @@
               {% else %}{{ lg.acquired_text or '—' }}{% if lg.lots and lg.lots[0].flag %} <span class="chip warn" title="{{ lg.lots[0].flag }}">{{ lg.lots[0].flag|replace('_', ' ') }}</span>{% endif %}{% endif %}</td>
               <td>{{ lg.cls }}{% if lg.sub %} <span class="muted">{{ '· ' if lg.cls }}{{ lg.sub }}</span>{% endif %}
                 {% if lg.confidence and lg.confidence not in ('1.0', '1.00', '1') %}<span class="chip warn" title="Heuristic match">conf {{ lg.confidence }}</span>{% endif %}</td>
-              {% set cp = lg.counterparty|addr %}<td><code class="addr" title="{{ cp }}">{{ cp[:14] }}{{ '…' if cp|length > 14 }}</code></td>
-              <td class="small">{{ lg.reason }}{% if lg.linked %}<div class="muted">linked: <code class="addr">{{ lg.linked }}</code></div>{% endif %}</td></tr>
+              {% set cp = lg.counterparty|addr %}<td onclick="event.stopPropagation()">{{ cp|xid(8, 6, 'addr') }}</td>
+              <td class="small">{{ lg.reason }}{% if lg.unpaired %}<div class="unpaired-note">{% if lg.unpaired[0] < 0 %}{{ lg.unpaired[1]|qty }} {{ lg.token }} went to an address not in your list and never reached any of your accounts: its {{ lg.unpaired[2]|money }} basis left the books (no gain or loss). If the address is yours, add it to addresses.csv.{% else %}{{ lg.unpaired[1]|qty }} {{ lg.token }} arrived with no matching send from your accounts, so its basis is its value on arrival ({{ lg.unpaired[2]|money }}). If it came from a wallet of yours, add that wallet to addresses.csv.{% endif %}</div>{% endif %}{% if lg.linked %}<div class="muted">linked: <code class="addr">{{ lg.linked }}</code></div>{% endif %}</td></tr>
           {% else %}<tr><td colspan="8" class="muted">No token movement (fee only).</td></tr>{% endfor %}
           </tbody>
         </table>

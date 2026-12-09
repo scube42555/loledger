@@ -95,6 +95,7 @@ class TxLeg:
     confidence: str
     basis: Decimal | None = None  # USD cost basis of the units this leg moved (engine's lots); None = not tracked
     lots: list[LotPart] = field(default_factory=list)  # those units lot by lot, oldest first
+    unpaired: tuple[int, Decimal, Decimal] | None = None  # no other side: (-1 sent / +1 received, quantity, USD basis)
 
     @property
     def acquired_text(self) -> str:
@@ -128,6 +129,21 @@ class Tx:
     gas_usd: Decimal | None = None
     gas_symbol: str = ""
     other: list[Tx] = field(default_factory=list)  # a swap service's other side: what was sent for / received from it
+
+    @property
+    def unpaired(self) -> set[int]:
+        """-1 if a send of this transaction never reached a known account, +1 if a receipt had no matching send."""
+        return {lg.unpaired[0] for lg in self.legs if lg.unpaired}
+
+    @property
+    def unpaired_legs(self) -> list[TxLeg]:
+        return [lg for lg in self.legs if lg.unpaired]
+
+    @property
+    def unpaired_usd(self) -> Decimal:
+        """USD value (at the time) of the units with no other side."""
+        return sum((abs(lg.usd) * lg.unpaired[1] / abs(lg.amount) for lg in self.legs
+                    if lg.unpaired and lg.usd is not None and lg.amount), D0)
 
     @property
     def detail_legs(self) -> list[TxLeg]:
@@ -193,9 +209,10 @@ class Tx:
 
 
 def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], natives: Mapping[str, str],
-          basis: Mapping[tuple[int, str], LegBasis] | None = None) -> list[Tx]:
-    """Group rows into transactions, newest first. basis: costbasis Result.leg_basis (rows in the order
-    costbasis.load reads them)."""
+          basis: Mapping[tuple[int, str], LegBasis] | None = None,
+          unpaired: Mapping[tuple[int, str], tuple[int, Decimal, Decimal]] | None = None) -> list[Tx]:
+    """Group rows into transactions, newest first. basis, unpaired: costbasis Result.leg_basis / Result.unpaired
+    (keyed by the rows in the order costbasis.load reads them)."""
     groups: dict[tuple[str, str, str], Tx] = {}
     first_cls: dict[tuple[str, str, str], list[tuple[str, str]]] = defaultdict(list)
     for n, r in enumerate(rows):
@@ -210,11 +227,14 @@ def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], nativ
         if amt:
             usd = _dec(r.get("usd_value_at_time", ""))
             t.legs.append(TxLeg(r["token"] or "?", amt, usd, r.get("leg_role", ""), r["classification"], r["subtype"],
-                                r.get("counterparty", ""), r.get("reason", ""), r.get("linked_tx_hash", ""),
+                                r.get("withdrawal_address") or r.get("counterparty", ""), r.get("reason", ""),
+                                r.get("linked_tx_hash", ""),
                                 r.get("confidence", "")))
             hit = basis.get((n, r["tx_hash"])) if basis and r.get("leg_role") not in ("fee", "gas") else None
             if hit is not None:
                 t.legs[-1].basis, t.legs[-1].lots = hit.cost, list(hit.parts)
+            if unpaired:
+                t.legs[-1].unpaired = unpaired.get((n, r["tx_hash"]))
         first_cls[key].append((r["classification"], r["subtype"]))
         g, gu = _dec(r.get("gas_fee_native", "")), _dec(r.get("gas_fee_usd", ""))
         if g:
@@ -258,6 +278,7 @@ class Filters:
     max: Decimal | None = None
     q: str = ""
     spam: bool = False
+    unpaired: str = ""  # "out": sends that never reached a known account, "in": receipts with no send, "any": either
     sort: str = "new"
 
     @classmethod
@@ -283,14 +304,15 @@ class Filters:
             v = _dec(one(k).replace(",", "").replace("$", "").strip())
             return v if v is not None and v.is_finite() else None
 
-        sort = one("sort")
+        sort, unp = one("sort"), one("unpaired")
         return cls(accounts=many("account"), chains=many("chain"), assets=many("asset"), kinds=many("kind"),
                    start=d("start"), end=d("end"), min=n("min"), max=n("max"), q=one("q").strip(),
-                   spam=one("spam") == "1", sort=sort if sort in ("new", "old", "value") else "new")
+                   spam=one("spam") == "1", unpaired=unp if unp in ("out", "in", "any") else "",
+                   sort=sort if sort in ("new", "old", "value", "unpaired") else "new")
 
     def active(self) -> bool:
         return any((self.accounts, self.chains, self.assets, self.kinds, self.start, self.end,
-                    self.min is not None, self.max is not None, self.q, self.spam))
+                    self.min is not None, self.max is not None, self.q, self.spam, self.unpaired))
 
     def apply(self, txs: list[Tx]) -> list[Tx]:
         assets, kinds, q = {x.upper() for x in self.assets}, set(self.kinds), self.q.lower()
@@ -314,11 +336,15 @@ class Filters:
                 continue
             if q and q not in t.haystack():
                 continue
+            if self.unpaired and not t.unpaired & {"out": {-1}, "in": {1}, "any": {-1, 1}}[self.unpaired]:
+                continue
             out.append(t)
         if self.sort == "old":
             out.reverse()
         elif self.sort == "value":
             out.sort(key=lambda t: -t.value)
+        elif self.sort == "unpaired":
+            out.sort(key=lambda t: -t.unpaired_usd)
         return out
 
 
@@ -328,7 +354,7 @@ def to_csv(txs: Iterable[Tx]) -> bytes:
     w = csv.writer(buf)
     w.writerow(["date_utc", "chain", "account", "type", "subtype", "tx_hash", "token", "amount", "usd_value", "role",
                 "classification", "counterparty", "gas_fee_native", "gas_fee_usd", "cost_basis_usd", "date_acquired",
-                "lots",
+                "lots", "unpaired",
                 "reason"])
     for t in txs:
         for i, lg in enumerate(t.legs or [TxLeg("", D0, None, "", "", t.sub, "", "", "", "")]):
@@ -338,5 +364,8 @@ def to_csv(txs: Iterable[Tx]) -> bytes:
                         "" if i or t.gas_usd is None else f"{t.gas_usd:f}",
                         "" if lg.basis is None else f"{lg.basis:.2f}", lg.acquired_text.replace(" – ", " to "),
                         lg.lots_text,
+                        "" if not lg.unpaired else
+                        f"{'sent, never reached a known account' if lg.unpaired[0] < 0 else 'received, no matching send'}: "
+                        f"{lg.unpaired[1].normalize():f}",
                         lg.reason])
     return buf.getvalue().encode()
