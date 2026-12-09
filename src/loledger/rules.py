@@ -558,8 +558,8 @@ def link_same_tx_internal(rows: list[Classified]) -> int:
 
 def mark_account_rent(rows: list[Classified]) -> int:
     """A token sent to an own wallet or an exchange (once linked) can come with a native outflow to the same
-    counterparty in the same tx: rent for the recipient's new token account (Solana), a cost of the transfer.
-    Run after exchange deposits are linked."""
+    counterparty in the same tx: rent for the recipient's new token account (Solana), or min-ADA an exchange doesn't
+    credit (Cardano), a cost of the transfer. Run after exchange deposits are linked."""
     sent: set[tuple[str, str, str, str]] = {
         (r.movement.chain, r.movement.tx_hash, r.movement.wallet, r.movement.counterparty) for r in rows
         if r.movement.amount < 0 and r.movement.asset_id != NATIVE_ASSET and r.classification == Cls.INTERNAL_TRANSFER}
@@ -570,6 +570,20 @@ def mark_account_rent(rows: list[Classified]) -> int:
                 and (om.chain, om.tx_hash, om.wallet, om.counterparty) in sent:
             o.classification, o.subtype, o.confidence = Cls.OTHER, "account_rent", 1.0
             o.reason = "rent deposit for the recipient's new token account, paid with the transfer"
+            n += 1
+    # Cardano: a token sent to an exchange carries min-ADA to the same deposit address. The exchange credits only the
+    # token, so that ADA is a cost of the deposit (a fee), unless the exchange credited ADA for the same tx.
+    to_ex = {(r.movement.tx_hash, r.movement.wallet, r.movement.counterparty) for r in rows
+             if r.movement.chain == "Cardano" and r.movement.amount < 0 and r.movement.asset_id != NATIVE_ASSET
+             and r.subtype.startswith("to_exchange")}
+    credited = {r.linked_tx_hash for r in rows if r.movement.amount > 0 and r.linked_tx_hash
+                and r.movement.symbol.upper() == "ADA" and r.movement.chain != "Cardano"}
+    for o in rows:
+        om = o.movement
+        if om.chain == "Cardano" and om.asset_id == NATIVE_ASSET and om.amount < 0 and o.classification == Cls.TRANSFER \
+                and (om.tx_hash, om.wallet, om.counterparty) in to_ex and om.tx_hash not in credited:
+            o.classification, o.subtype, o.confidence = Cls.OTHER, "deposit_min_ada", 1.0
+            o.reason = "min-ADA sent with a token to an exchange deposit address; the exchange credits only the token"
             n += 1
     return n
 

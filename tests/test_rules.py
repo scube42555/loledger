@@ -277,6 +277,21 @@ def test_rent_paid_with_a_deposit_to_an_exchange_is_account_rent_once_the_deposi
     assert (rent.subtype, other.subtype) == ("account_rent", "to_eoa")
 
 
+def test_min_ada_sent_with_a_token_to_an_exchange_is_a_deposit_cost_unless_the_exchange_credits_ada() -> None:
+    t = tx("0xm", frm=W)
+    dep = "DdzFFzMexcDeposit"
+    out = Classified(dataclasses.replace(mv("0xm", USDC, "-19221", dep), chain="Cardano"), t, Cls.INTERNAL_TRANSFER,
+                     "to_exchange:mexc", "", 1.0, "")
+    ada = Classified(dataclasses.replace(mv("0xm", NATIVE_ASSET, "-1.25421", dep, kind=AssetKind.NATIVE),
+                                         chain="Cardano"), t, Cls.TRANSFER, "to_eoa", "", 1.0, "", leg_role="min_ada")
+    assert mark_account_rent([out, ada]) == 1 and ada.subtype == "deposit_min_ada"
+    ada.classification, ada.subtype = Cls.TRANSFER, "to_eoa"
+    credit = Classified(dataclasses.replace(mv("mexc:deposit:0xm", NATIVE_ASSET, "1.25421", dep, kind=AssetKind.NATIVE),
+                                            chain="MEXC", symbol="ADA"), t, Cls.INTERNAL_TRANSFER, "from_wallet", "", 1.0,
+                        "", linked_tx_hash="0xm")
+    assert mark_account_rent([out, ada, credit]) == 0 and ada.subtype == "to_eoa"
+
+
 def test_coin_an_own_wallet_put_into_another_own_wallets_receipt_is_an_own_transfer() -> None:
     """Cardano: a sponsor wallet signs an airdrop claim to another own wallet and funds its min-ADA. The token came
     from the claim contract (an airdrop; the sponsor only passed it through); the ADA came from the sponsor."""

@@ -202,7 +202,7 @@ def kind(lg: Leg) -> str:
         return "fiat"
     if st in ("futures_realized_pnl", "futures_fee"):
         return "futures"
-    if lg.role == "gas" or lg.role == "fee" or st in ("exchange_withdrawal_fee", "account_rent", "bridge_fee"):
+    if lg.role == "gas" or lg.role == "fee" or st in ("exchange_withdrawal_fee", "account_rent", "bridge_fee", "deposit_min_ada"):
         return "fee"
     if st.startswith("spam"):
         return "income" if a > 0 else "fee"

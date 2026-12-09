@@ -94,7 +94,8 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    listed wallet in the same tx), `link_own_sponsor` (an own wallet really loses a coin to another own wallet that
    booked it from someone else, e.g. the min-ADA a sponsor wallet put into a Cardano airdrop claim; a coin the
    sponsor only passed through stays as booked), and, once exchange deposits are linked, `mark_account_rent`
-   (Solana: native sent with a token to the same counterparty = rent for its new token account, a fee).
+   (Solana: native sent with a token to the same counterparty = rent for its new token account, a fee; Cardano: min-ADA
+   sent with a token to an exchange deposit address, which credits only the token = `deposit_min_ada`, a fee).
 4. **Decode** (`decode/`): order lifecycles.
    - **EVM** (`evm_orders.py`): KyberSwap by order hash, Gelato through the per-order vault.
    - **Cardano** (`cardano_orders.py`, `cardano_datums.py`): linked exactly by which tx spends the order
