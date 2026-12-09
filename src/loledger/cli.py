@@ -217,6 +217,24 @@ def _gemini_api_records(store: Store, path: Path, chain: str, live: bool) -> dic
         return None
 
 
+def _binanceus_api_records(store: Store, path: Path, chain: str, live: bool) -> dict[str, list[dict[str, Any]]] | None:
+    """Binance.US API records (deposits, withdrawals, trade fills), or None without keys / on failure (the export
+    files are then used alone). live=False: only what earlier syncs stored (no network)."""
+    from .adapters.exchange import binanceus, files
+
+    if not binanceus.has_keys():
+        return None
+    try:
+        client = binanceus.BinanceUSClient(store)
+        if not live:
+            return client.stored()
+        assets = {m.symbol for m in files.parse_binanceus(path, chain).moves} if path.exists() else set()
+        return client.fetch(assets)
+    except Exception as e:  # keep going with the export files
+        log.error("Binance.US API failed, using the export files only (%s: %s)", type(e).__name__, str(e)[:200])
+        return None
+
+
 def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | None = None,
                          synced: list[str] | None = None) -> list[str]:
     """Parse file-based exchange exports into the store. Returns self-check lines for the summary. The exchanges
@@ -231,13 +249,14 @@ def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | Non
         live = _selected(only, chain.name, *chain.aliases)
         okx_api = _okx_api_rows(store, live) if chain.parser == "okx" else None
         gem_api = _gemini_api_records(store, path, chain.name, live) if chain.parser == "gemini" else None
-        if not path.exists() and okx_api is None and gem_api is None:
+        bus_api = _binanceus_api_records(store, path, chain.name, live) if chain.parser == "binanceus" else None
+        if not path.exists() and okx_api is None and gem_api is None and bus_api is None:
             log.info("%s skipped: %s not found", chain.name, path)
             continue
         parsers = {"mexc": lambda: files.parse_mexc(path, chain.tz_hours, chain.name),
                    "gemini": lambda: files.parse_gemini(path, chain.name, gem_api),
                    "okx": lambda: files.parse_okx(path, chain.name, okx_api[:2] if okx_api else None),
-                   "binanceus": lambda: files.parse_binanceus(path, chain.name),
+                   "binanceus": lambda: files.parse_binanceus(path, chain.name, bus_api),
                    "coinbase_manual": lambda: files.parse_coinbase_manual(path, chain.name)}
         if chain.parser not in parsers:
             log.warning("%s: unknown parser %r", chain.name, chain.parser)
@@ -254,7 +273,7 @@ def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | Non
         store.upsert_txs(ledger.txs.values())
         if live and synced is not None:
             synced.append(chain.name)
-        src = f"export {path}" + (" + API" if okx_api or gem_api else "")
+        src = f"export {path}" + (" + API" if okx_api or gem_api or bus_api else "")
         print(f"\n== {chain.name} ({src}): {len(ledger.moves)} movements in {len(ledger.txs)} entries")
         for c in ledger.checks:
             print(f"  {c}")

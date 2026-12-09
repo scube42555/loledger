@@ -46,6 +46,7 @@ cp .env.example .env        # only needed for chains whose explorer requires a k
 | `CRYPTOCOM_API_KEY`, `CRYPTOCOM_API_SECRET` | Crypto.com Exchange account (read-only key). |
 | `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` | OKX account (read-only key). US accounts use us.okx.com, the default; set `OKX_API_BASE` for another OKX site. |
 | `GEMINI_API_KEY`, `GEMINI_API_SECRET` | Gemini account (read-only "Auditor" key). Adds what happened after your Gemini export. |
+| `BINANCEUS_API_KEY`, `BINANCEUS_API_SECRET` | Binance.US account (read-only key). Adds each deposit and withdrawal's network, address and on-chain tx id, which the export lacks, plus any activity it doesn't have. |
 | `ROUTESCAN_API_KEY` | Optional; raises Routescan limits (Avalanche works without it). |
 | `KOIOS_API_KEY` | Optional; raises Koios limits (the public tier works without it). |
 

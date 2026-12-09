@@ -9,6 +9,7 @@ Each tx carries meta["journal_type"]:
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
 import re
 from collections import defaultdict
@@ -584,8 +585,10 @@ def parse_okx(folder: Path, chain: str = "OKX", api: tuple[list[dict[str, str]],
 
 # ---- Binance.US ----------------------------------------------------------------------------------
 
-def parse_binanceus(folder: Path, chain: str = "Binance.US") -> Ledger:
-    """Binance.US 'Transaction Tax Report' CSVs. Transaction_Id is Binance-internal (no on-chain hash)."""
+def parse_binanceus(folder: Path, chain: str = "Binance.US", api: dict[str, list[dict[str, Any]]] | None = None) -> Ledger:
+    """Binance.US 'Transaction Tax Report' CSVs. Transaction_Id is Binance-internal (no on-chain hash). api: records
+    from the Binance.US API (adapters/exchange/binanceus.py): each transfer's network, address and on-chain tx id are
+    filled into its export row, and API records the export lacks are added."""
     b = _Builder(chain)
     w = "binanceus:account"
     seen: set[str] = set()
@@ -618,7 +621,67 @@ def parse_binanceus(folder: Path, chain: str = "Binance.US") -> Ledger:
                 b.leg(w, h, ts, r["Primary_Asset"], amt if dep else -amt, jt.lower(), "binance.us", meta)
                 if r.get("Fee_Asset") and dec("Realized_Amount_For_Fee_Asset"):
                     b.leg(w, h, ts, r["Fee_Asset"], -dec("Realized_Amount_For_Fee_Asset"), "fee", "binance.us", meta)
-    return b.ledger([])
+    return b.ledger(_binanceus_api(b, w, api) if api else [])
+
+
+BINANCEUS_MATCH_S = 6 * 3600  # an export transfer is listed when it completed, the API at request/arrival
+
+
+def _binanceus_api(b: _Builder, w: str, api: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Merge Binance.US API records into the export's: a transfer (same coin and amount, nearest in time) gets its
+    network, address and on-chain tx id; completed transfers and trade fills the export lacks are added."""
+    from .binanceus import _ms
+
+    export: dict[tuple[str, str], list[TxContext]] = {}
+    for t in b.txs.values():
+        jt = str(t.meta.get("journal_type", ""))
+        if jt in ("ONCHAIN_DEPOSIT", "ONCHAIN_WITHDRAWAL"):
+            export.setdefault((jt, ""), []).append(t)
+    amounts = {m.tx_hash: (m.symbol, abs(m.amount)) for m in b.moves if m.source.startswith("onchain_")}
+    used: set[str] = set()
+    filled = added = 0
+    for kind, ok in (("deposits", "1"), ("withdrawals", "6")):
+        jt = "ONCHAIN_DEPOSIT" if kind == "deposits" else "ONCHAIN_WITHDRAWAL"
+        for rec in api.get(kind, []):
+            if str(rec.get("status")) != ok:
+                continue
+            coin, amt, ms = rec["coin"], Decimal(str(rec["amount"])), _ms(rec)
+            cands = [t for t in export.get((jt, ""), []) if t.tx_hash not in used
+                     and amounts.get(t.tx_hash) == (coin, amt) and abs(t.timestamp - ms // 1000) <= BINANCEUS_MATCH_S]
+            txid = str(rec.get("txId") or "").strip()
+            txh, idx = _split_txid(txid if " " not in txid else "")  # e.g. "Internal transfer …": no chain tx
+            info = {"txid": txh, "txid_index": idx, "network": rec.get("network") or None,
+                    "address": rec.get("address") or None, "binance_api_id": rec.get("id") or rec.get("key")}
+            if cands:
+                t = min(cands, key=lambda t: abs(t.timestamp - ms // 1000))
+                used.add(t.tx_hash)
+                t.meta.update({k: v for k, v in info.items() if v})
+                filled += 1
+                continue
+            rid = rec.get("id") or hashlib.sha1(str(rec.get("key")).encode()).hexdigest()[:16]  # stable across runs
+            h = f"binanceus:{jt.lower()}:api{rid}"
+            meta: dict[str, Any] = {"journal_type": jt, "spec": "API", "source_file": "api", **info}
+            dep = kind == "deposits"
+            b.leg(w, h, ms // 1000, coin, amt if dep else -amt, jt.lower(), "binance.us", meta)
+            fee = Decimal(str(rec.get("transactionFee") or 0))
+            if fee:
+                b.leg(w, h, ms // 1000, coin, -fee, "fee", "binance.us", meta)
+            added += 1
+    orders = {t.tx_hash for t in b.txs.values() if t.tx_hash.startswith("binanceus:order:")}
+    fills = 0
+    for f in api.get("trades", []):
+        h = f"binanceus:order:{f['orderId']}"
+        if h in orders:
+            continue
+        ts = int(f["time"]) // 1000
+        sign = 1 if f.get("isBuyer") else -1
+        meta = {"journal_type": "TRADING", "instrument": f["symbol"], "source_file": "api"}
+        b.leg(w, h, ts, f["baseAsset"], sign * Decimal(str(f["qty"])), "trade", "binance.us", meta)
+        b.leg(w, h, ts, f["quoteAsset"], -sign * Decimal(str(f["quoteQty"])), "trade", "binance.us", meta)
+        b.leg(w, h, ts, f["commissionAsset"], -Decimal(str(f["commission"])), "fee", "binance.us", meta)
+        fills += 1
+    return [f"Binance.US API: on-chain details filled into {filled} export transfer(s); "
+            f"{added} transfer(s) and {fills} trade fill(s) not in the export added"]
 
 
 # ---- Coinbase (hand-made deposits list) ----------------------------------------------------------

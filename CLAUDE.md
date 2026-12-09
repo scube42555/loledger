@@ -77,6 +77,10 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
        store. `files.parse_gemini` adds only those the export lacks: trades by tid (= the export's Trade ID),
        transfers by (ms timestamp, currency, amount). Live USD can differ by cents, because the export rounds
        amounts for display.
+     - **Binance.US** also reads its API (`binanceus.py`, read-only key). Its export has no on-chain details, so
+       `files.parse_binanceus` fills each export transfer (same coin and amount, nearest within 6 h) with the API's
+       network, address and tx id, and adds completed transfers and trade fills (by order id) the export lacks. Records
+       accumulate in the store. USD pairs were delisted in 2023 and return no fills, so the export stays the base.
      - **Overlapping export files must never double count.** Merge by the exchange's row id where one exists
        (OKX bill id, Binance.US Transaction_Id). Otherwise use `files.merge_rows`: identical rows within one file
        are separate records, and across files a record counts as often as the file with the most copies has it.
@@ -247,7 +251,8 @@ After classification:
     of one lot (same lot id, which splits keep) are merged.
     A leg whose counterparty is one of the user's listed accounts shows its label (`AppData.own_label`; CSV
     `counterparty_label`). Min-ADA and pass-through legs don't set a transaction's type unless they are all it has.
-    An unpaired receipt of a token with no price has a "Mark as spam" button (`web/spam.py`, POST
+    An unpaired receipt of a token with no price, or worth under a cent (dust, e.g. address poisoning), has a "Mark as
+    spam" button (`web/spam.py`, POST
     `/transactions/spam`): it appends a self-contained block to overrides.yaml (chain + tx + wallet + token, direction
     in, subtype `spam_marked`, plus `was_*` = the rows before) and sets the same rows in classified.csv, so no re-run is
     needed. With "Include spam" ticked, a marked row shows "marked spam by you" and Undo (removes the block exactly,

@@ -251,7 +251,7 @@ chains:
     parser: okx
     # deposit addresses of your own account: put them in exchange_deposits.yaml (git-ignored)
   Binance.US:
-    kind: exchange               # 'Transaction Tax Report' CSVs (no on-chain tx hashes)
+    kind: exchange               # 'Transaction Tax Report' CSVs (no on-chain tx hashes) + API (BINANCEUS_API_KEY/SECRET)
     aliases: [binance us, binanceus]
     chain_id: null
     native_symbol: USD

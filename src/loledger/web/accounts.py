@@ -288,9 +288,9 @@ def _key(addr: str) -> str:
 
 def api_exchanges(settings: Settings) -> list[str]:
     """Exchanges read live through their API (keys in .env): a sync fetches their latest days."""
-    from ..adapters.exchange import gemini, okx
+    from ..adapters.exchange import binanceus, gemini, okx
 
-    keys = {"okx": okx.has_keys(), "gemini": gemini.has_keys(),
+    keys = {"okx": okx.has_keys(), "gemini": gemini.has_keys(), "binanceus": binanceus.has_keys(),
             "Crypto.com": bool(os.environ.get("CRYPTOCOM_API_KEY") and os.environ.get("CRYPTOCOM_API_SECRET"))}
     return [c.name for c in settings.chains.values()
             if c.kind == "exchange" and (keys.get(c.parser) or keys.get(c.name))]
@@ -591,7 +591,7 @@ def unpaired_now(root: Path, settings: Settings, wallets: list[Wallet], closed: 
 
 
 # exchanges read through an API: the store source whose newest fetch is the last sync (before sync_times.json)
-API_SOURCES = {"OKX": "okx-api", "Gemini": "gemini-api", "Crypto.com": "cryptocom"}
+API_SOURCES = {"OKX": "okx-api", "Gemini": "gemini-api", "Crypto.com": "cryptocom", "Binance.US": "binanceus-api"}
 
 
 def last_synced(root: Path, wallets: list[Wallet], exchanges: Iterable[str],

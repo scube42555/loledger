@@ -348,3 +348,42 @@ def test_gemini_api_adds_only_what_the_export_lacks(tmp_path: Path) -> None:
     assert bal == {"ETH": Decimal("0.199047"), "USD": Decimal("-2000") - 2 + Decimal("1050") - Decimal("1.05")}
     assert any("1 trade fill(s) and 1 transfer(s) not in the export added" in c for c in led.checks)
     assert led.txs["gemini:onchain_withdrawal:eid2"].meta["txid"] == "abc"
+
+
+BUS_HEADER = ("User_Id,Time,Category,Operation,Order_Id,Transaction_Id,Primary_Asset,Realized_Amount_For_Primary_Asset,"
+              "Realized_Amount_For_Primary_Asset_In_USD_Value,Base_Asset,Realized_Amount_For_Base_Asset,"
+              "Realized_Amount_For_Base_Asset_In_USD_Value,Quote_Asset,Realized_Amount_For_Quote_Asset,"
+              "Realized_Amount_For_Quote_Asset_In_USD_Value,Fee_Asset,Realized_Amount_For_Fee_Asset,"
+              "Realized_Amount_For_Fee_Asset_In_USD_Value,Payment_Method,Withdrawal_Method,Additional_Note\n")
+
+
+def test_binanceus_api_fills_on_chain_details_and_adds_what_the_export_lacks(tmp_path: Path) -> None:
+    from loledger.adapters.exchange.files import parse_binanceus
+
+    (tmp_path / "r.csv").write_text(BUS_HEADER + (
+        "1,2022-11-30 21:30:04,Withdrawal,Crypto Withdrawal,,2009088375,USDT,50.42,50.42,,,,,,,USDT,1,1,,,\n"
+        "1,2022-11-30 02:37:06,Spot Trading,Sell,694780291,1,,,,ETH,0.1,120,USDT,127.4,127.4,USDT,0,0,,,\n"))
+    api: dict[str, list[dict[str, Any]]] = {
+        "withdrawals": [
+            {"id": "w1", "amount": "50.42", "transactionFee": "1", "coin": "USDT", "status": 6, "network": "TRX",
+             "address": "TBZ5ds11hiK8izhCbV5JEGa6iSqjy4hVLX", "txId": "0F2AE9", "applyTime": "2022-11-30 21:20:52"},
+            {"id": "w2", "amount": "2", "transactionFee": "0.01", "coin": "SOL", "status": 6, "network": "SOL",
+             "address": "Dest", "txId": "Sig", "applyTime": "2023-01-05 10:00:00"},
+            {"id": "w3", "amount": "9", "transactionFee": "0", "coin": "SOL", "status": 1, "network": "SOL",
+             "address": "Dest", "txId": "", "applyTime": "2023-01-06 10:00:00"}],  # cancelled: left out
+        "deposits": [],
+        "trades": [
+            {"symbol": "ETHUSDT", "id": 1, "orderId": 694780291, "qty": "0.1", "quoteQty": "127.4", "commission": "0",
+             "commissionAsset": "USDT", "time": 1669775826196, "isBuyer": False, "baseAsset": "ETH", "quoteAsset": "USDT"},
+            {"symbol": "SOLUSDT", "id": 2, "orderId": 77, "qty": "3", "quoteQty": "40", "commission": "0.04",
+             "commissionAsset": "USDT", "time": 1672000000000, "isBuyer": True, "baseAsset": "SOL", "quoteAsset": "USDT"}]}
+    led = parse_binanceus(tmp_path, api=api)
+    wd = led.txs["binanceus:onchain_withdrawal:2009088375"].meta
+    assert (wd["txid"], wd["network"], wd["address"]) == ("0f2ae9", "TRX", "TBZ5ds11hiK8izhCbV5JEGa6iSqjy4hVLX")
+    added = led.txs["binanceus:onchain_withdrawal:apiw2"]
+    assert sorted(m.amount for m in led.moves if m.tx_hash == added.tx_hash) == [Decimal("-2"), Decimal("-0.01")]
+    assert "binanceus:onchain_withdrawal:apiw3" not in led.txs
+    assert sorted((m.symbol, m.amount) for m in led.moves if m.tx_hash == "binanceus:order:77") == \
+        [("SOL", Decimal("3")), ("USDT", Decimal("-40")), ("USDT", Decimal("-0.04"))]
+    assert sum(1 for m in led.moves if m.tx_hash == "binanceus:order:694780291") == 2  # the export's own; fee 0 dropped
+    assert "filled into 1 export transfer(s); 1 transfer(s) and 1 trade fill(s)" in led.checks[0]

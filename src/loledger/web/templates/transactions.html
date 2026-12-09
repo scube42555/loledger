@@ -68,10 +68,10 @@
         <td class="acct"><a href="{{ url_for('transactions') }}?{{ qs(account=t.acct) }}" onclick="event.stopPropagation()" title="{{ t.label }} — show only this account">{{ t.label }}</a>{{ t.label|xbtn(t.acct) }}</td>
         <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span>
           {% for lg in t.unpaired_legs %}<div><span class="chip warn" title="{{ 'Sent to an address not in your list; it never reached any of your accounts' if lg.unpaired[0] < 0 else 'Arrived with no matching send from your accounts: basis = value on arrival' }}">unpaired {{ 'send' if lg.unpaired[0] < 0 else 'receipt' }}: {{ lg.unpaired[1]|qty }} {{ lg.token }}</span>
-          {% if lg.unpaired[0] > 0 and lg.usd is none %}<form method="post" action="{{ url_for('transactions_spam') }}" class="inline" onclick="event.stopPropagation()">
+          {% if lg.unpaired[0] > 0 and (lg.usd is none or lg.usd|abs < 0.01) %}<form method="post" action="{{ url_for('transactions_spam') }}" class="inline" onclick="event.stopPropagation()">
             <input type="hidden" name="chain" value="{{ t.chain }}"><input type="hidden" name="tx" value="{{ t.tx }}">
             <input type="hidden" name="wallet" value="{{ lg.wallet }}"><input type="hidden" name="token" value="{{ lg.token }}">
-            <input type="hidden" name="next" value="{{ here }}"><button class="btn ghost small" title="This token has no price: mark it as spam (it leaves the books; undo by ticking Include spam)">Mark as spam</button></form>{% endif %}</div>{% endfor %}
+            <input type="hidden" name="next" value="{{ here }}"><button class="btn ghost small" title="{{ 'This token has no price' if lg.usd is none else 'Worth under a cent (dust, often address poisoning)' }}: mark it as spam (undo by ticking Include spam)">Mark as spam</button></form>{% endif %}</div>{% endfor %}
           {% for lg in t.legs if lg.sub == 'spam_marked' %}<div><span class="chip" title="Saved in overrides.yaml">marked spam by you: {{ lg.token }}</span>
           <form method="post" action="{{ url_for('transactions_spam') }}" class="inline" onclick="event.stopPropagation()">
             <input type="hidden" name="chain" value="{{ t.chain }}"><input type="hidden" name="tx" value="{{ t.tx }}">
