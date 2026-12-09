@@ -480,8 +480,11 @@ def _fetch_solana(chain: Any, ws: list[WalletSpec], store: Store, paused: set[st
     stake: list[WalletSpec] = []
     stake_set: set[str] = set()  # every stake account, whether discovered or listed in addresses.csv
     for w in list(ws):
-        accts = stake_accounts(w.address, hist.get(w.address, []))
-        store.put_raw("txclass", "solana_stake_accounts", {"wallet": w.address}, accts)
+        if w.address in hist:
+            accts = stake_accounts(w.address, hist[w.address])
+            store.put_raw("txclass", "solana_stake_accounts", {"wallet": w.address}, accts)
+        else:  # its fetch failed: keep the stake accounts found last time (an empty list would drop them all)
+            accts = store.get_raw("txclass", "solana_stake_accounts", {"wallet": w.address}) or []
         stake_set.update(accts)
         for a in accts:
             if a not in listed:

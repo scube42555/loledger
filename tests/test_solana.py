@@ -157,3 +157,29 @@ def test_closed_and_paused_stake_accounts_are_not_refetched(monkeypatch: Any) ->
     fetched.clear()
     cli._fetch_solana(chain, ws, store, set())
     assert fetched == ["PARENT", "CLOSED1", "OPEN1", "PAUSE1"]
+
+
+def test_a_failed_wallet_fetch_keeps_its_stored_stake_accounts(monkeypatch: Any) -> None:
+    from loledger import cli
+    from loledger.adapters.solana import fetch
+    from loledger.config import WalletSpec
+    from loledger.store import Store
+
+    chain = load_settings(None).chains["Solana"]
+    store = Store(":memory:")
+    store.put_raw("txclass", "solana_stake_accounts", {"wallet": "PARENT"}, ["OPEN1"])
+    rpc = _Rpc(live={"OPEN1": 5_000_000})
+    fetched: list[str] = []
+    def history(self: Any, a: str) -> list[Any]:
+        if a == "PARENT":
+            raise TimeoutError("The read operation timed out")
+        fetched.append(a)
+        return []
+
+    monkeypatch.setattr(fetch.SolanaClient, "history", history)
+    monkeypatch.setattr(fetch.SolanaClient, "rpc", lambda self, m, p: rpc(m, p))
+    monkeypatch.setattr(cli, "_solana_stake_rewards", lambda client, hist, closed=None: {})
+    monkeypatch.setattr(fetch, "resolve_symbols", lambda store, mints: {})
+    cli._fetch_solana(chain, [WalletSpec("PARENT", chain, "Main")], store, set())
+    assert store.get_raw("txclass", "solana_stake_accounts", {"wallet": "PARENT"}) == ["OPEN1"]
+    assert fetched == ["OPEN1"]  # its stake accounts are still synced
