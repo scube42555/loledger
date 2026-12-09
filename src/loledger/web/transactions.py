@@ -130,6 +130,15 @@ class Tx:
     other: list[Tx] = field(default_factory=list)  # a swap service's other side: what was sent for / received from it
 
     @property
+    def detail_legs(self) -> list[TxLeg]:
+        """The legs plus the network fee (gas columns) as a leg of its own, for the details view."""
+        if not self.gas_native:
+            return self.legs
+        gas = TxLeg(self.gas_symbol or "(native)", -self.gas_native, self.gas_usd, "fee", "", "network fee (gas)", "",
+                    "network fee paid for this transaction (a small sale of the coin at its value)", "", "")
+        return [*self.legs, gas]
+
+    @property
     def when(self) -> datetime:
         return datetime.fromtimestamp(self.ts, UTC)
 

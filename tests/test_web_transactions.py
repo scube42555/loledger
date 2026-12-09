@@ -150,3 +150,11 @@ def test_swap_service_sides_point_at_each_other_and_are_named_from_their_own_sid
     assert (txs["0xs"].kind, txs["okx:d"].kind) == ("Sent (swap)", "Deposit (swap)")
     assert (txs["0xa"].kind, txs["k1"].kind) == ("Sent (swap)", "Received (swap)")
     assert txs["0xs"].other == [txs["okx:d"]] and txs["okx:d"].other == [txs["0xs"]]
+
+
+def test_gas_is_a_fee_leg_in_the_details() -> None:
+    r1 = next(t for t in _txs() if t.tx == "r1")
+    gas = r1.detail_legs[-1]
+    assert (gas.token, gas.amount, gas.usd, gas.role, gas.sub) == ("ETH", Decimal("-0.0001"), Decimal("0.50"), "fee",
+                                                                    "network fee (gas)")
+    assert len(r1.detail_legs) == len(r1.legs) + 1 and r1.value == Decimal(30)  # not counted in the value
