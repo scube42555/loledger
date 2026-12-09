@@ -356,3 +356,83 @@ def test_new_transfers_with_a_paused_account_become_alerts_until_dismissed(tmp_p
     assert [a["text"] for a in acc.load_alerts(tmp_path)] == hits[1:]
     acc.dismiss_alerts(tmp_path)
     assert acc.load_alerts(tmp_path) == []
+
+
+def test_exchange_deposit_sender_is_looked_up_on_chain_else_every_wallet_on_the_network_syncs(tmp_path: Path) -> None:
+    p = tmp_path / "classified.csv"
+    head = HEAD.replace("withdrawal_address\n", "withdrawal_address,onchain_tx,onchain_network\n")
+
+    def dep(tx: str, onchain: str, net: str, amount: str = "10000") -> str:
+        return _row("OKX", tx, "okx:account", amount, cp="okx", sub="deposit_from_chain").replace(
+            "\n", f",{onchain},{net}\n").replace(",ETH,", ",USDC,")
+
+    asked: list[tuple[str, str]] = []
+    senders = {"0xaa": {A}, "0xbb": {"0x" + "e" * 40}}  # 0xbb: an outside sender; 0xcc: lookup fails (None)
+
+    def lookup(chain: str, tx: str) -> set[str] | None:
+        asked.append((chain, tx))
+        return senders.get(tx)
+
+    p.write_text(head + dep("okx:d:1", "0xaa", "USDC-ERC20") + dep("okx:d:2", "0xbb", "USDC-ERC20"))
+    out = acc.counterparts(p, S, WALLETS, set(), [], lookup=lookup)
+    assert list(out) == [A] and "came from Main (tx 0xaa…), which doesn't have it yet" in out[A]  # the outsider: nothing
+    assert asked == [("Ethereum", "0xaa"), ("Ethereum", "0xbb")]
+    # can't look it up (failed, or no tx hash): every listed Ethereum wallet syncs, except gift recipients
+    p.write_text(head + dep("okx:d:3", "0xcc", "USDC-ERC20") + dep("okx:d:4", "", "ERC20"))
+    out = acc.counterparts(p, S, WALLETS, set(), [], lookup=lookup)
+    assert set(out) == {A, B, C.upper().replace("0X", "0x")} and "can't be looked up on Ethereum" in out[A]
+    gaps = acc.missing_sides(p, S, WALLETS, set(), [], lookup=lookup, fallback=True)
+    assert any("no on-chain tx hash" in g.text for g in gaps[B])
+    # the whole-history check never falls back; a wallet that already has the tx (any case) isn't asked for
+    assert acc.unpaired(p, S, WALLETS, lookup=lookup) == {}
+    p.write_text(head + dep("okx:d:1", "0xAA", "USDC-ERC20") + _row("Ethereum", "0xaa", A, "-10000", cp="0xdep"))
+    assert acc.counterparts(p, S, WALLETS, set(), [], lookup=lookup) == {}
+    # no network in the record (Gemini): the one listed chain where the token is native; trades never count
+    p.write_text(head + dep("gem:d:1", "0xaa", "").replace(",USDC,", ",ETH,")
+                 + _row("OKX", "okx:t:1", "okx:account", "5", cp="okx", sub="exchange_trade", cls="SWAP"))
+    assert list(acc.counterparts(p, S, WALLETS, set(), [], lookup=lookup)) == [A]
+    # a network with no listed wallet (BEP20): nothing to sync, nothing asked
+    asked.clear()
+    p.write_text(head + dep("okx:d:5", "0xdd", "USDT-BEP20"))
+    assert acc.counterparts(p, S, WALLETS, set(), [], lookup=lookup) == {} and asked == []
+
+
+def test_last_synced_from_sync_times_else_the_newest_cached_response_naming_the_account(tmp_path: Path) -> None:
+    from loledger.config import mark_synced
+    from loledger.store import Store
+
+    st = Store(tmp_path / "data" / "txclass.sqlite")
+    st.put_raw("routescan", "txlist", {"address": B, "page": 1}, [])
+    st.put_raw("koios", "account_txs", {"_stake_address": "stake1abc"}, [])
+    st.put_raw("okx-api", "bills", {"after": ""}, [])
+    st.conn.execute("UPDATE raw_responses SET fetched_at = 1000")
+    st.conn.commit()
+    st.close()
+    mark_synced(["Ethereum|" + A], tmp_path, at=5000)
+    got = acc.last_synced(tmp_path, WALLETS, ["OKX", "Binance.US"],
+                          lambda w: [w.address, "stake1abc"] if w.chain == "Cardano" else [w.address])
+    assert got["Ethereum|" + A] == 5000  # recorded by a fetch
+    assert got["Ethereum|" + B] == 1000 and got["Cardano|addr1qxyz"] == 1000 and got["OKX"] == 1000  # from the cache
+    assert "Ethereum|" + GIFT not in got and "Binance.US" not in got  # gift recipients aren't fetched; files only
+
+
+def test_ago_reads_like_a_person_would_say_it() -> None:
+    from loledger.web.app import ago
+
+    now = 1_800_000_000
+    assert [ago(now - d, now) for d in (30, 600, 3 * 3600, 4 * 86400)] == ["just now", "10 min ago", "3 h ago",
+                                                                          "4 days ago"]
+    assert ago(now - 40 * 86400, now) == "Dec 06, 2026"
+
+
+def test_accounts_page_shows_unpaired_sync_notes_with_a_link_to_the_filter(tmp_path: Path) -> None:
+    from jinja2 import Environment
+
+    tpl = (Path(acc.__file__).parent / "templates" / "accounts.html").read_text()
+    i = tpl.index("{% if alerts %}")
+    part = tpl[i:tpl.index("{% endif %}\n{% if error", i) + len("{% endif %}")]
+    env = Environment()
+    out = env.from_string(part).render(
+        alerts=[{"id": "1", "text": "Unpaired: 2026-12-08: …", "sync": "Sync OKX", "unpaired": True}],
+        url_for=lambda name, **kw: f"/{name}?" + "&".join(f"{k}={v}" for k, v in kw.items()))
+    assert "Unpaired: 2026-12-08" in out and "/transactions?unpaired=any&sort=unpaired" in out

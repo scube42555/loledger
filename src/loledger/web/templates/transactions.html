@@ -54,6 +54,8 @@
   </div>
 </form>
 
+{% if notice %}<div class="notice row">{{ notice }}<button class="x" type="button" onclick="this.parentElement.remove()" title="Dismiss">×</button></div>
+<script>history.replaceState(null, '', "{{ here }}");</script>{% endif %}
 <div class="card">
   {% if not txs %}<p class="muted">No transactions match these filters.</p>{% else %}
   <table class="t compact txs">
@@ -65,7 +67,16 @@
         <td class="nowrap"><span class="caret" id="c-{{ id }}">▸</span>{{ t.when.strftime('%Y-%m-%d %H:%M') }}</td>
         <td class="acct"><a href="{{ url_for('transactions') }}?{{ qs(account=t.acct) }}" onclick="event.stopPropagation()" title="{{ t.label }} — show only this account">{{ t.label }}</a>{{ t.label|xbtn(t.acct) }}</td>
         <td><span class="chip kind" data-k="{{ t.kind }}" title="{{ t.sub }}">{{ t.kind }}</span>
-          {% for lg in t.unpaired_legs %}<div><span class="chip warn" title="{{ 'Sent to an address not in your list; it never reached any of your accounts' if lg.unpaired[0] < 0 else 'Arrived with no matching send from your accounts: basis = value on arrival' }}">unpaired {{ 'send' if lg.unpaired[0] < 0 else 'receipt' }}: {{ lg.unpaired[1]|qty }} {{ lg.token }}</span></div>{% endfor %}</td>
+          {% for lg in t.unpaired_legs %}<div><span class="chip warn" title="{{ 'Sent to an address not in your list; it never reached any of your accounts' if lg.unpaired[0] < 0 else 'Arrived with no matching send from your accounts: basis = value on arrival' }}">unpaired {{ 'send' if lg.unpaired[0] < 0 else 'receipt' }}: {{ lg.unpaired[1]|qty }} {{ lg.token }}</span>
+          {% if lg.unpaired[0] > 0 and lg.usd is none %}<form method="post" action="{{ url_for('transactions_spam') }}" class="inline" onclick="event.stopPropagation()">
+            <input type="hidden" name="chain" value="{{ t.chain }}"><input type="hidden" name="tx" value="{{ t.tx }}">
+            <input type="hidden" name="wallet" value="{{ lg.wallet }}"><input type="hidden" name="token" value="{{ lg.token }}">
+            <input type="hidden" name="next" value="{{ here }}"><button class="btn ghost small" title="This token has no price: mark it as spam (it leaves the books; undo by ticking Include spam)">Mark as spam</button></form>{% endif %}</div>{% endfor %}
+          {% for lg in t.legs if lg.sub == 'spam_marked' %}<div><span class="chip" title="Saved in overrides.yaml">marked spam by you: {{ lg.token }}</span>
+          <form method="post" action="{{ url_for('transactions_spam') }}" class="inline" onclick="event.stopPropagation()">
+            <input type="hidden" name="chain" value="{{ t.chain }}"><input type="hidden" name="tx" value="{{ t.tx }}">
+            <input type="hidden" name="wallet" value="{{ lg.wallet }}"><input type="hidden" name="token" value="{{ lg.token }}">
+            <input type="hidden" name="next" value="{{ here }}"><input type="hidden" name="undo" value="1"><button class="btn ghost small">Undo</button></form></div>{% endfor %}</td>
         <td>{% for lg in t.summary[:3] %}<div>{{ amt(lg) }}</div>{% endfor %}
           {% if t.summary|length > 3 %}<div class="muted small">+ {{ t.summary|length - 3 }} more</div>{% endif %}
           {% if not t.summary %}<span class="muted">—</span>{% endif %}
@@ -92,12 +103,13 @@
               {% else %}{{ lg.acquired_text or '—' }}{% if lg.lots and lg.lots[0].flag %} <span class="chip warn" title="{{ lg.lots[0].flag }}">{{ lg.lots[0].flag|replace('_', ' ') }}</span>{% endif %}{% endif %}</td>
               <td>{{ lg.cls }}{% if lg.sub %} <span class="muted">{{ '· ' if lg.cls }}{{ lg.sub }}</span>{% endif %}
                 {% if lg.confidence and lg.confidence not in ('1.0', '1.00', '1') %}<span class="chip warn" title="Heuristic match">conf {{ lg.confidence }}</span>{% endif %}</td>
-              {% set cp = lg.counterparty|addr %}<td onclick="event.stopPropagation()">{{ cp|xid(8, 6, 'addr') }}</td>
-              <td class="small">{{ lg.reason }}{% if lg.unpaired %}<div class="unpaired-note">{% if lg.unpaired[0] < 0 %}{{ lg.unpaired[1]|qty }} {{ lg.token }} went to an address not in your list and never reached any of your accounts: its {{ lg.unpaired[2]|money }} basis left the books (no gain or loss). If the address is yours, add it to addresses.csv.{% else %}{{ lg.unpaired[1]|qty }} {{ lg.token }} arrived with no matching send from your accounts, so its basis is its value on arrival ({{ lg.unpaired[2]|money }}). If it came from a wallet of yours, add that wallet to addresses.csv.{% endif %}</div>{% endif %}{% if lg.linked %}<div class="muted">linked: <code class="addr">{{ lg.linked }}</code></div>{% endif %}</td></tr>
+              {% set cp = lg.counterparty|addr %}<td class="nowrap" onclick="event.stopPropagation()">{% if lg.cp_label %}<span class="cp-own" title="Your account {{ cp }}">{{ lg.cp_label }}</span><div class="small">{{ cp|xid(8, 6, 'addr') }}{% else %}{{ cp|xid(8, 6, 'addr') }}{% endif %}{% if cp %}<button class="copy" type="button" data-addr="{{ cp }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy counterparty">⧉</button>{% endif %}{% if lg.cp_label %}</div>{% endif %}</td>
+              <td class="small">{{ lg.reason }}{% if lg.unpaired %}<div class="unpaired-note">{% if lg.unpaired[0] < 0 %}{{ lg.unpaired[1]|qty }} {{ lg.token }} went to an address not in your list and never reached any of your accounts: its {{ lg.unpaired[2]|money }} basis left the books (no gain or loss). If the address is yours, add it to addresses.csv.{% else %}{{ lg.unpaired[1]|qty }} {{ lg.token }} arrived with no matching send from your accounts, so its basis is its value on arrival ({{ lg.unpaired[2]|money }}). If it came from a wallet of yours, add that wallet to addresses.csv.{% endif %}</div>{% endif %}{% if lg.onchain %}<div class="muted" onclick="event.stopPropagation()">on-chain tx{% if lg.onchain_net %} ({{ lg.onchain_net }}){% endif %}: {{ lg.onchain|xid(10, 8) }}<button class="copy" type="button" data-addr="{{ lg.onchain }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy on-chain tx hash">⧉</button></div>{% endif %}{% if lg.linked %}<div class="muted" onclick="event.stopPropagation()">linked: {{ lg.linked|xid(14, 8, 'addr') }}<button class="copy" type="button" data-addr="{{ lg.linked }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy linked tx">⧉</button></div>{% endif %}</td></tr>
           {% else %}<tr><td colspan="8" class="muted">No token movement (fee only).</td></tr>{% endfor %}
           </tbody>
         </table>
-        <p class="muted small">{{ t.chain }} · <code class="addr">{{ t.tx }}</code></p>
+        <p class="muted small">{{ t.chain }} · tx <code class="addr">{{ t.tx }}</code><button class="copy" type="button" data-addr="{{ t.tx }}" onclick="event.stopPropagation(); copyAddr(this)" title="Copy tx hash">⧉</button>
+          {% if explorers.get(t.chain) and t.tx.startswith('0x') and t.tx|length == 66 %}<a href="{{ explorers[t.chain] }}/tx/{{ t.tx }}" target="_blank" rel="noopener noreferrer">view on {{ explorers[t.chain].split('//')[1] }} ↗</a>{% endif %}</p>
       </td></tr>
     </tbody>
     {% endfor %}

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from decimal import Decimal
 
 from loledger.model import NATIVE_ASSET, AssetKind, Log, Movement, TxContext
 from loledger.registry import ZERO, ContractInfo, Registry
-from loledger.rules import Classified, Cls, RuleContext, TRANSFER_TOPIC, classify_wallet, dedupe_gas, link_same_tx_internal
+from loledger.rules import (Classified, Cls, RuleContext, TRANSFER_TOPIC, classify_wallet, dedupe_gas, link_own_sponsor,
+                            link_same_tx_internal, mark_account_rent, mark_bridge_fees)
 
 from .fakes import CHAIN
 
@@ -254,7 +257,42 @@ def test_outflow_received_by_another_listed_wallet_in_the_same_tx_is_internal() 
     rent = Classified(mv("0xs", NATIVE_ASSET, "-0.002", ata, kind=AssetKind.NATIVE), t, Cls.TRANSFER, "to_eoa", "", 1.0, "")
     got = Classified(mv("0xs", USDC, "5", W, wallet=W2), t, Cls.INTERNAL_TRANSFER, "", "", 1.0, "")
     assert link_same_tx_internal([out, rent, got]) == 1
-    assert (out.classification, rent.subtype) == (Cls.INTERNAL_TRANSFER, "account_rent")
+    assert out.classification == Cls.INTERNAL_TRANSFER and rent.subtype == "to_eoa"
+    assert mark_account_rent([out, rent, got]) == 0  # Solana only
+    rent.movement = dataclasses.replace(rent.movement, chain="Solana")
+    out.movement = dataclasses.replace(out.movement, chain="Solana")
+    assert mark_account_rent([out, rent, got]) == 1 and rent.subtype == "account_rent"
+
+
+def test_rent_paid_with_a_deposit_to_an_exchange_is_account_rent_once_the_deposit_is_linked() -> None:
+    t = tx("0xd", frm=W)
+    dep = "GeminiDeposit111"
+    out = Classified(dataclasses.replace(mv("0xd", USDC, "-21088", dep), chain="Solana"), t, Cls.INTERNAL_TRANSFER,
+                     "to_exchange:gemini", "", 1.0, "")
+    rent = Classified(dataclasses.replace(mv("0xd", NATIVE_ASSET, "-0.00203928", dep, kind=AssetKind.NATIVE),
+                                          chain="Solana"), t, Cls.TRANSFER, "to_eoa", "", 1.0, "")
+    other = Classified(dataclasses.replace(mv("0xd", NATIVE_ASSET, "-1", "Someone", kind=AssetKind.NATIVE),
+                                           chain="Solana"), t, Cls.TRANSFER, "to_eoa", "", 1.0, "")
+    assert mark_account_rent([out, rent, other]) == 1
+    assert (rent.subtype, other.subtype) == ("account_rent", "to_eoa")
+
+
+def test_coin_an_own_wallet_put_into_another_own_wallets_receipt_is_an_own_transfer() -> None:
+    """Cardano: a sponsor wallet signs an airdrop claim to another own wallet and funds its min-ADA. The token came
+    from the claim contract (an airdrop; the sponsor only passed it through); the ADA came from the sponsor."""
+    t = tx("0xc", frm=W)
+    script = "addr1wscript"
+    s_tok_in = Classified(mv("0xc", "NIGHT", "5936", script), t, Cls.OTHER, "self_or_passthrough", "", 1.0, "")
+    s_tok_out = Classified(mv("0xc", "NIGHT", "-5936", W2), t, Cls.OTHER, "self_or_passthrough", "", 1.0, "")
+    s_ada = Classified(mv("0xc", NATIVE_ASSET, "-1.17663", W2, kind=AssetKind.NATIVE), t, Cls.OTHER,
+                       "self_or_passthrough", "", 1.0, "")
+    r_tok = Classified(mv("0xc", "NIGHT", "5936", script, wallet=W2), t, Cls.OTHER, "airdrop", "", 0.9, "")
+    r_ada = Classified(mv("0xc", NATIVE_ASSET, "1.17663", script, kind=AssetKind.NATIVE, wallet=W2), t, Cls.OTHER,
+                       "airdrop", "", 0.9, "")
+    assert link_own_sponsor([s_tok_in, s_tok_out, s_ada, r_tok, r_ada]) == 1
+    assert (s_ada.classification, r_ada.classification) == (Cls.INTERNAL_TRANSFER, Cls.INTERNAL_TRANSFER)
+    assert r_ada.movement.counterparty == W
+    assert (r_tok.subtype, s_tok_out.subtype) == ("airdrop", "self_or_passthrough")  # the airdrop stays income
 
 
 def test_stake_withdraw_to_an_unlisted_authority_is_an_outgoing_transfer() -> None:
@@ -269,3 +307,19 @@ def test_stake_withdraw_to_an_unlisted_authority_is_an_outgoing_transfer() -> No
     t.meta["stake_ix"] = [{"type": "delegate", "stake": W, "destination": ""}]
     rows = classify_wallet(W, [mv("sw", NATIVE_ASSET, "-2", EOA, kind=AssetKind.NATIVE, source="txlist")], {"sw": t}, ctx)
     assert kinds(rows) == {("OTHER", "stake")}
+
+
+def test_native_coin_sent_with_a_bridged_token_is_a_fee_when_none_arrives() -> None:
+    t = tx("0xb", frm=W)
+    link = Classified(mv("0xb", "LINKADDR", "-68.8", "0xgateway"), t, Cls.OTHER, "bridge_out", "", 0.88, "",
+                      linked_tx_hash="0xdest")
+    eth = Classified(mv("0xb", NATIVE_ASSET, "-0.0007", "0xinbox", kind=AssetKind.NATIVE), t, Cls.OTHER, "bridge_out",
+                     "", 0.88, "", linked_tx_hash="0xdest")
+    got = Classified(mv("0xdest", "LINKL2", "68.8", "0xgateway"), tx("0xdest"), Cls.OTHER, "bridge_in", "", 0.88, "")
+    assert mark_bridge_fees([link, eth, got]) == 1
+    assert (eth.subtype, link.subtype) == ("bridge_fee", "bridge_out")
+    # the native coin arrived too: it crossed
+    eth.subtype = "bridge_out"
+    got_eth = Classified(mv("0xdest", NATIVE_ASSET, "0.0007", "0xinbox", kind=AssetKind.NATIVE), tx("0xdest"),
+                         Cls.OTHER, "bridge_in", "", 0.88, "")
+    assert mark_bridge_fees([link, eth, got, got_eth]) == 0

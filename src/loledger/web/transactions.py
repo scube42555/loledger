@@ -96,6 +96,10 @@ class TxLeg:
     basis: Decimal | None = None  # USD cost basis of the units this leg moved (engine's lots); None = not tracked
     lots: list[LotPart] = field(default_factory=list)  # those units lot by lot, oldest first
     unpaired: tuple[int, Decimal, Decimal] | None = None  # no other side: (-1 sent / +1 received, quantity, USD basis)
+    onchain: str = ""  # an exchange deposit/withdrawal: the on-chain tx hash the exchange reports
+    onchain_net: str = ""  # ... and its network as the exchange names it
+    cp_label: str = ""  # the counterparty is one of the user's listed accounts: its label
+    wallet: str = ""  # classified.csv's wallet id for this row (what a spam mark names)
 
     @property
     def acquired_text(self) -> str:
@@ -204,17 +208,18 @@ class Tx:
         return sorted((x for x in net.values() if x.amount), key=lambda x: (x.amount > 0, x.token))
 
     def haystack(self) -> str:
-        return " ".join([self.tx, self.sub, self.label, *(f"{lg.counterparty} {lg.reason} {lg.linked}"
+        return " ".join([self.tx, self.sub, self.label, *(f"{lg.counterparty} {lg.cp_label} {lg.reason} {lg.linked} {lg.onchain}"
                                                           for lg in self.legs)]).lower()
 
 
 def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], natives: Mapping[str, str],
           basis: Mapping[tuple[int, str], LegBasis] | None = None,
-          unpaired: Mapping[tuple[int, str], tuple[int, Decimal, Decimal]] | None = None) -> list[Tx]:
+          unpaired: Mapping[tuple[int, str], tuple[int, Decimal, Decimal]] | None = None,
+          own: Callable[[str, str], str] = lambda chain, addr: "") -> list[Tx]:
     """Group rows into transactions, newest first. basis, unpaired: costbasis Result.leg_basis / Result.unpaired
     (keyed by the rows in the order costbasis.load reads them)."""
     groups: dict[tuple[str, str, str], Tx] = {}
-    first_cls: dict[tuple[str, str, str], list[tuple[str, str]]] = defaultdict(list)
+    first_cls: dict[tuple[str, str, str], list[tuple[str, str, str]]] = defaultdict(list)
     for n, r in enumerate(rows):
         chain, w = r["chain"], r["wallet"]
         acct = account(chain, w)
@@ -229,20 +234,25 @@ def build(rows: Iterable[Mapping[str, str]], labels: Callable[[str], str], nativ
             t.legs.append(TxLeg(r["token"] or "?", amt, usd, r.get("leg_role", ""), r["classification"], r["subtype"],
                                 r.get("withdrawal_address") or r.get("counterparty", ""), r.get("reason", ""),
                                 r.get("linked_tx_hash", ""),
-                                r.get("confidence", "")))
+                                r.get("confidence", ""), onchain=r.get("onchain_tx", ""),
+                                onchain_net=r.get("onchain_network", "")))
+            t.legs[-1].cp_label = own(chain, t.legs[-1].counterparty)
+            t.legs[-1].wallet = w
             hit = basis.get((n, r["tx_hash"])) if basis and r.get("leg_role") not in ("fee", "gas") else None
             if hit is not None:
                 t.legs[-1].basis, t.legs[-1].lots = hit.cost, list(hit.parts)
             if unpaired:
                 t.legs[-1].unpaired = unpaired.get((n, r["tx_hash"]))
-        first_cls[key].append((r["classification"], r["subtype"]))
+        first_cls[key].append((r["classification"], r["subtype"], r.get("leg_role", "")))
         g, gu = _dec(r.get("gas_fee_native", "")), _dec(r.get("gas_fee_usd", ""))
         if g:
             t.gas_native = max(t.gas_native or D0, g)
         if gu:
             t.gas_usd = max(t.gas_usd or D0, gu)
     for key, t in groups.items():
-        cs = first_cls[key]
+        # a coin that only rides along (an output's min-ADA, a token passed through) doesn't set the type
+        cs = [c[:2] for c in first_cls[key] if c[2] not in ("min_ada", "passthrough")] or \
+            [c[:2] for c in first_cls[key]]
         cls, sub = min(cs, key=lambda c: _PRIORITY.index(c[0]) if c[0] in _PRIORITY else len(_PRIORITY))
         if all(s.startswith("spam") for _, s in cs):
             sub = cs[0][1]
@@ -353,13 +363,14 @@ def to_csv(txs: Iterable[Tx]) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["date_utc", "chain", "account", "type", "subtype", "tx_hash", "token", "amount", "usd_value", "role",
-                "classification", "counterparty", "gas_fee_native", "gas_fee_usd", "cost_basis_usd", "date_acquired",
+                "classification", "counterparty", "counterparty_label", "gas_fee_native", "gas_fee_usd", "cost_basis_usd", "date_acquired",
                 "lots", "unpaired",
                 "reason"])
     for t in txs:
         for i, lg in enumerate(t.legs or [TxLeg("", D0, None, "", "", t.sub, "", "", "", "")]):
             w.writerow([t.when.strftime("%Y-%m-%d %H:%M:%S"), t.chain, t.label, t.kind, lg.sub, t.tx, lg.token,
                         f"{lg.amount:f}", "" if lg.usd is None else f"{lg.usd:f}", lg.role, lg.cls, display_address(lg.counterparty),
+                        lg.cp_label,
                         "" if i or t.gas_native is None else f"{t.gas_native:f}",
                         "" if i or t.gas_usd is None else f"{t.gas_usd:f}",
                         "" if lg.basis is None else f"{lg.basis:.2f}", lg.acquired_text.replace(" – ", " to "),

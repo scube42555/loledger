@@ -90,6 +90,11 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
      counterparty, and fee, deposit, reward and mint legs are added so every tx reconciles exactly.
 3. **Rules** (`rules.py`): deterministic, confidence 1.0, applied in order: failed → spam → wrap → yield → LP
    → swap / signed-order fill → escrow order → transfer, bridge, airdrop or claim.
+   Cross-wallet passes after them (`cli.cmd_run`): `link_same_tx_internal` (an amount sent that lands in another
+   listed wallet in the same tx), `link_own_sponsor` (an own wallet really loses a coin to another own wallet that
+   booked it from someone else, e.g. the min-ADA a sponsor wallet put into a Cardano airdrop claim; a coin the
+   sponsor only passed through stays as booked), and, once exchange deposits are linked, `mark_account_rent`
+   (Solana: native sent with a token to the same counterparty = rent for its new token account, a fee).
 4. **Decode** (`decode/`): order lifecycles.
    - **EVM** (`evm_orders.py`): KyberSwap by order hash, Gelato through the per-order vault.
    - **Cardano** (`cardano_orders.py`, `cardano_datums.py`): linked exactly by which tx spends the order
@@ -186,6 +191,12 @@ After classification:
     Also queued: the wallet of an `awaiting_sync` row, and for a deposit from an unrecognised sender the exchanges
     with API keys (`accounts.api_exchanges`). Exchanges are also found from payout addresses learned from matched
     withdrawals.
+    An on-chain exchange deposit (`deposit_from_chain`, unlinked) names no sender, only its tx hash and network
+    (classified.csv `onchain_tx` / `onchain_network`; network missing = the one listed chain where the token is native).
+    `senders.Senders` asks that chain who sent it (EVM: tx `from` + Transfer senders in the receipt; Solana: signers;
+    Cardano: inputs; cached in the store like any fetch), and the sender, if listed, is synced. Can't look it up (no
+    hash, no lookup for the chain, failed): every listed wallet on that chain is synced (`fallback`, follow-ups only).
+    An outside sender syncs nothing. The whole-history check uses an offline lookup (cache only, read-only store).
     The Accounts page also runs the same check over the whole history (`accounts.unpaired`, cached per load in
     `AppData.unpaired`; unknown senders excluded) and offers "Sync these accounts" (`Syncer.sync_accounts`).
     A side counts as present by tx hash on any id the wallet uses (Cardano: listed addr1 + stake key) or, for
@@ -203,6 +214,12 @@ After classification:
     After every sync job, `accounts.paused_hits` lists the job's new transfers whose other side is a paused account
     (inactive wallet, paused stake account; exchange withdrawals by `withdrawal_address`), except accounts synced in
     that job. They go to `data/sync_alerts.json` and stay on the Accounts page until dismissed (`/accounts/alerts/dismiss`).
+    Then, after the reload, the job's new legs still in `Result.unpaired` (`AppData.new_unpaired`, "Unpaired: …") go to
+    the log and the same alerts, linked to the Transactions page's Unpaired filter.
+    "Last synced" per account: `cmd_fetch` writes `data/sync_times.json` (`config.mark_synced`; wallets only with
+    --refresh, since otherwise they come from the cache; exchanges whenever re-read). An account fetched before that
+    file existed falls back to its newest cached response naming it (`accounts.last_synced`); Solana, Chia and Cosmos
+    histories aren't cached by address, so they show "—" until their next sync.
     A wallet's expanded row also lists what it has locked in DeFi (`AppData.locked`): every parked engine account
     (`costbasis.PARKED`: open orders, stake, vaults, off-list chains) still holding coins, under the account that moved
     the most into it (`Result.parked_from` / `parked_since`, recorded by `Engine.move`), with the order's protocol and
@@ -227,6 +244,13 @@ After classification:
     by the engine per (row in classified.csv + manual.yaml as `costbasis.load` reads them, tx) from the lots each
     move/sale/acquisition used; a sale before 2025 uses the universal lots, as filed; fee and gas legs aside). Pieces
     of one lot (same lot id, which splits keep) are merged.
+    A leg whose counterparty is one of the user's listed accounts shows its label (`AppData.own_label`; CSV
+    `counterparty_label`). Min-ADA and pass-through legs don't set a transaction's type unless they are all it has.
+    An unpaired receipt of a token with no price has a "Mark as spam" button (`web/spam.py`, POST
+    `/transactions/spam`): it appends a self-contained block to overrides.yaml (chain + tx + wallet + token, direction
+    in, subtype `spam_marked`, plus `was_*` = the rows before) and sets the same rows in classified.csv, so no re-run is
+    needed. With "Include spam" ticked, a marked row shows "marked spam by you" and Undo (removes the block exactly,
+    restores the rows). Refused while a sync runs. The rest of overrides.yaml is never rewritten.
     The Unpaired filter (`unpaired=out|in|any`, sort `unpaired` = largest unpaired part) lists transfers with no other
     side: `Result.unpaired` per leg (row, tx): sends whose lots stayed in transit to the end (-1), receipts booked as
     unknown_source (+1). An exchange withdrawal's counterparty shows its `withdrawal_address` when the export has one.

@@ -26,13 +26,15 @@ from .adapters.cardano.normalize import current_epoch as cardano_current_epoch
 from .adapters.cardano.normalize import normalize as normalize_cardano
 from .adapters.cardano.normalize import reward_account, reward_account_movements
 from .adapters.evm.pipeline import load_wallet
-from .config import ConfigError, Settings, WalletSpec, load_paused, load_settings, load_wallets, split_gifts
+from .config import (ConfigError, Settings, WalletSpec, load_paused, load_settings, load_wallets, mark_synced,
+                     split_gifts, sync_key)
 from .http import HttpClient
 from .model import AssetKind, Movement, TxContext, scale
 from .decode.evm_orders import annotate_gelato, annotate_kyber
 from .registry import load_registry
 from .report import print_summary, write_csv
-from .rules import Classified, Cls, RuleContext, classify_wallet, dedupe_gas, link_same_tx_internal
+from .rules import (Classified, Cls, RuleContext, classify_wallet, dedupe_gas, link_own_sponsor,
+                    link_same_tx_internal, mark_account_rent, mark_bridge_fees)
 from .store import Store
 
 log = logging.getLogger("loledger")
@@ -73,9 +75,14 @@ def cmd_fetch(args: argparse.Namespace, settings: Settings, store: Store) -> int
     if idle:
         print(f"skipping {len(idle)} inactive wallet(s) (addresses.csv Status), using their stored history: "
               + ", ".join(f"{w.label or _short(w.address)} ({w.chain.name})" for w in idle))
+    synced: list[str] = []  # sync_times.json: what this run fetched (wallets: only with --refresh; else the cache)
     for chain_name, ws in by_chain.items():
         chain = ws[0].chain
         mine = [w for w in wallets if w.chain.name == chain_name]  # every listed wallet on the chain, selected or not
+        if args.refresh and chain.kind in ("cardano", "utxo", "solana", "sui", "algorand", "injective", "cosmos",
+                                           "hedera", "chia"):
+            # each of these fetchers logs and skips a wallet that fails
+            synced += [sync_key(chain.name, chain.kind, w.address) for w in (mine if chain.kind == "chia" else ws)]
         if chain.kind == "cardano":  # counterparties are resolved to the user's wallets at normalize time
             _fetch_cardano(args, chain, ws, store, everyone=mine)
             continue
@@ -126,6 +133,8 @@ def cmd_fetch(args: argparse.Namespace, settings: Settings, store: Store) -> int
                 continue
             store.replace_wallet_movements(chain.name, w.address, moves)
             store.upsert_txs(txs.values())
+            if args.refresh:
+                synced.append(sync_key(chain.name, chain.kind, w.address))
             for m in moves:
                 touched[m.counterparty] += 1
             for t in txs.values():
@@ -138,9 +147,10 @@ def cmd_fetch(args: argparse.Namespace, settings: Settings, store: Store) -> int
         fetcher.enrich_addresses(touched, names=not args.no_names)
         if args.top:
             _print_touched(chain_name, touched, store.get_address_info(chain_name), args.top)
-    if _selected(only, "Crypto.com", "cryptocom"):
-        _fetch_exchanges(settings, store)
-    args.exchange_checks = _load_file_exchanges(settings, store, only)
+    if _selected(only, "Crypto.com", "cryptocom") and _fetch_exchanges(settings, store):
+        synced.append("Crypto.com")
+    args.exchange_checks = _load_file_exchanges(settings, store, only, synced)
+    mark_synced(synced)
     total_calls = store.stats.misses
     print(f"\ncache: {store.stats.hits} hits, {total_calls} misses (network fetches)")
     return 0
@@ -150,18 +160,19 @@ EXCHANGE_WALLET = {"Crypto.com": "cryptocom:exchange"}
 EXCHANGE_WALLETS: dict[str, set[str]] = {"Crypto.com": {"cryptocom:exchange"}}
 
 
-def _fetch_exchanges(settings: Settings, store: Store) -> None:
-    """Exchange accounts with credentials in .env are read automatically (not listed in addresses.csv)."""
+def _fetch_exchanges(settings: Settings, store: Store) -> bool:
+    """Exchange accounts with credentials in .env are read automatically (not listed in addresses.csv).
+    True when one was fetched."""
     from .adapters.exchange import cryptocom
 
     chain = settings.chains.get("Crypto.com")
     if chain is None:
-        return
+        return False
     try:
         client = cryptocom.CryptoComClient(store)
     except ConfigError as e:
         log.info("Crypto.com skipped: %s", e)
-        return
+        return False
     print(f"\n== Crypto.com Exchange (API, since {chain.history_start})")
     bundle = client.fetch(chain.history_start)
     moves, txs = cryptocom.normalize(bundle, chain.name, EXCHANGE_WALLET[chain.name])
@@ -170,6 +181,7 @@ def _fetch_exchanges(settings: Settings, store: Store) -> None:
     kinds = Counter(str(t.meta.get("journal_type")) for t in txs.values())
     print(f"  journal {len(bundle.journal)} entries, {len(bundle.trades)} trades, {len(bundle.deposits)} deposits, "
           f"{len(bundle.withdrawals)} withdrawals -> {len(moves)} movements ({dict(kinds)})")
+    return True
 
 
 def _okx_api_rows(store: Store, live: bool = True) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str]] | None:
@@ -205,8 +217,10 @@ def _gemini_api_records(store: Store, path: Path, chain: str, live: bool) -> dic
         return None
 
 
-def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | None = None) -> list[str]:
-    """Parse file-based exchange exports into the store. Returns self-check lines for the summary."""
+def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | None = None,
+                         synced: list[str] | None = None) -> list[str]:
+    """Parse file-based exchange exports into the store. Returns self-check lines for the summary. The exchanges
+    selected by `only` (re-read, API ones fetched live) are added to `synced`."""
     from .adapters.exchange import files
 
     checks: list[str] = []
@@ -238,6 +252,8 @@ def _load_file_exchanges(settings: Settings, store: Store, only: list[str] | Non
             store.replace_wallet_movements(chain.name, wid, ms)
             EXCHANGE_WALLETS.setdefault(chain.name, set()).add(wid)
         store.upsert_txs(ledger.txs.values())
+        if live and synced is not None:
+            synced.append(chain.name)
         src = f"export {path}" + (" + API" if okx_api or gem_api else "")
         print(f"\n== {chain.name} ({src}): {len(ledger.moves)} movements in {len(ledger.txs)} entries")
         for c in ledger.checks:
@@ -1231,6 +1247,7 @@ def cmd_run(args: argparse.Namespace, settings: Settings, store: Store) -> int:
                 labels.setdefault(wallet_id, f"{chain_name} {wallet_id.split(':')[1]}")
     dedupe_gas(rows)
     link_same_tx_internal(rows)
+    link_own_sponsor(rows)
     link_notes = link_exchange_transfers(rows)
     if link_notes:
         print(f"\nexchange transfers linked by tx hash: {len(link_notes)}")
@@ -1244,6 +1261,7 @@ def cmd_run(args: argparse.Namespace, settings: Settings, store: Store) -> int:
         print(f"\nexchange transfers linked by amount/time/address (no tx hash available): {len(hnotes)}")
         for line in hnotes:
             print(f"  {line}")
+    mark_account_rent(rows)
     stats: dict[str, int] = {}
     if not args.no_prices:
         from .enrich import apply_prices
@@ -1276,6 +1294,7 @@ def cmd_run(args: argparse.Namespace, settings: Settings, store: Store) -> int:
         for m in matches:
             print(f"  {m.score:.2f}  {m.detail}")
             match_lines.append(f"score {m.score:.2f} — {m.detail}")
+    mark_bridge_fees(rows)
     n = write_csv(Path(args.out), rows, labels)
     from .positions import build_positions
     from .report import write_positions_csv, write_summary

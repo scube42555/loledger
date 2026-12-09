@@ -20,6 +20,8 @@ COLUMNS = [
     "tx_from", "tx_to", "utxo_ref", "datum_summary", "order_id", "order_details", "usd_price", "price_source",
     "withdrawal_address",  # exchange withdrawals: the destination address the exchange reports
     "withdrawal_network",  # ... and the network it names ("" when the export doesn't say)
+    "onchain_tx",  # exchange deposits and withdrawals: the on-chain tx hash the exchange reports
+    "onchain_network",  # ... and its network (both directions; "" when the record doesn't say)
 ]
 
 
@@ -50,6 +52,8 @@ def write_csv(path: Path, rows: Iterable[Classified], labels: dict[str, str]) ->
                 "" if r.usd_price is None else f"{r.usd_price:.10g}", r.price_source,
                 str(t.meta.get("address") or "") if m.asset_kind == AssetKind.EXCHANGE and m.amount < 0 else "",
                 str(t.meta.get("network") or "") if m.asset_kind == AssetKind.EXCHANGE and m.amount < 0 else "",
+                str(t.meta.get("txid") or "") if m.asset_kind == AssetKind.EXCHANGE else "",
+                str(t.meta.get("network") or "") if m.asset_kind == AssetKind.EXCHANGE else "",
             ])
             n += 1
     return n

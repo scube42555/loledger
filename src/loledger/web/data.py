@@ -135,6 +135,7 @@ class AppData:
             self._years: dict[int, TaxYear] = {}
             self._txs: list[Any] | None = None
             self._unpaired: dict[str, list[Any]] | None = None
+            self._synced: dict[str, int] | None = None
             self._read_classified(classified)
             self._labels = self._read_labels()
         threading.Thread(target=self._warm_all_time, daemon=True).start()
@@ -235,6 +236,12 @@ class AppData:
         self.gift_to = gift_to
         self.orders = orders
 
+    def own_label(self, chain: str, addr: str) -> str:
+        """The label of one of the user's listed accounts (a wallet, a Cardano stake key, a gift recipient), else ""."""
+        a = addr.split("#")[0]
+        k = a.lower() if a.startswith("0x") else a
+        return self._labels.get(f"{chain}|{k}") or self._labels.get(k, "") if k else ""
+
     def label(self, acct: str) -> str:
         return account_label(acct, self._labels, self.orders)
 
@@ -307,18 +314,54 @@ class AppData:
                 with open(self.root / "classified.csv", newline="") as f:
                     rows = list(csv.DictReader(f)) + manual_rows(self.root / "manual.yaml")
                 natives = {c.name: c.native_symbol for c in self.settings.chains.values()}
-                self._txs = build(rows, self.label, natives, self.res.leg_basis, self.res.unpaired)
+                self._txs = build(rows, self.label, natives, self.res.leg_basis, self.res.unpaired, self.own_label)
             return self._txs
 
     def unpaired(self) -> dict[str, list[Any]]:
         """Known accounts missing their side of a transfer anywhere in the history (see accounts.unpaired)."""
-        from .accounts import read_wallets, unpaired
+        from .accounts import read_wallets, unpaired_now
 
         with self.lock:
             if self._unpaired is None:
-                self._unpaired = unpaired(self.root / "classified.csv", self.settings,
-                                          read_wallets(self.root, self.settings), self.profile.closed_accounts)
+                self._unpaired = unpaired_now(self.root, self.settings, read_wallets(self.root, self.settings),
+                                              self.profile.closed_accounts)
             return self._unpaired
+
+    def new_unpaired(self, before: set[tuple[str, str, str, str]]) -> list[str]:
+        """Transfers in classified.csv but not in `before` (a sync's additions) that are still unpaired after it:
+        sends whose coins never reached a known account, receipts with no send. One line each, largest first."""
+        out: list[tuple[Decimal, str]] = []
+        with self.lock:
+            unp = {k: v for k, v in self.res.unpaired.items()}
+            with open(self.root / "classified.csv", newline="") as f:
+                for n, r in enumerate(csv.DictReader(f)):
+                    u = unp.get((n, r["tx_hash"]))
+                    if u is None or (r["chain"], r["tx_hash"], r["leg_id"], r["wallet"]) in before:
+                        continue
+                    sign, q, cost = u
+                    try:
+                        amt, usd = abs(Decimal(r["amount"])), Decimal(r["usd_value_at_time"] or 0)
+                    except ArithmeticError:
+                        amt, usd = Decimal(0), Decimal(0)
+                    val = abs(usd) * q / amt if amt else cost
+                    who = r.get("withdrawal_address") or r["counterparty"] or "an address not in addresses.csv"
+                    where = r["wallet_label"] or r["chain"]
+                    what = (f"sent {q.normalize():f} {r['token']} from {where} to {who}, which isn't a known account"
+                            if sign < 0 else
+                            f"received {q.normalize():f} {r['token']} on {where} from {who}, with no matching send "
+                            f"in a known account (booked at its value on arrival)")
+                    out.append((val, f"{r['date_utc'][:10]}: {what}; ${val:,.2f} ({r['tx_hash'][:24]}…)"))
+        return [t for _v, t in sorted(out, key=lambda x: -x[0])]
+
+    def last_synced(self, wallets: list[Any], exchanges: list[str]) -> dict[str, int]:
+        """When each account was last fetched (see accounts.last_synced); worked out once per load."""
+        from .accounts import last_synced
+
+        with self.lock:
+            if self._synced is None:
+                self._synced = last_synced(self.root, wallets, exchanges, lambda w: [
+                    w.address, *(k.split("|", 1)[1] for k in self.wallet_accounts(w.chain, w.address, w.label))])
+            return self._synced
 
     def reset_unpaired(self) -> None:
         """addresses.csv changed (e.g. a wallet marked inactive): recompute on the next page load."""

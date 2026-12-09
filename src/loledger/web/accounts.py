@@ -15,6 +15,7 @@ re-read on every sync.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
@@ -29,9 +30,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
-from ..config import GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive, load_paused, save_paused
+from ..config import (GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive, load_paused,
+                      load_sync_times, save_paused)
 from ..decode.exchanges import norm_symbol as xnorm
 
 ADDRESSES = "addresses.csv"
@@ -294,22 +296,29 @@ def api_exchanges(settings: Settings) -> list[str]:
             if c.kind == "exchange" and (keys.get(c.parser) or keys.get(c.name))]
 
 
+Lookup = Callable[[str, str], "set[str] | None"]  # (chain, tx hash) -> sending addresses; None = can't tell
+
+
 def counterparts(path: Path, settings: Settings, wallets: list[Wallet], before: set[LegKey], synced: Iterable[str],
-                 closed: Iterable[str] = (), api: Iterable[str] = ()) -> dict[str, str]:
+                 closed: Iterable[str] = (), api: Iterable[str] = (), lookup: Lookup | None = None) -> dict[str, str]:
     """Accounts on the other side of transfers that are new since `before` and whose side is still missing:
-    {name for `run --only`: the first such transfer}. See `missing_sides`."""
-    gaps = missing_sides(path, settings, wallets, before, synced, closed, api)
+    {name for `run --only`: the first such transfer}. See `missing_sides` (here an exchange deposit whose sender
+    can't be looked up syncs every listed wallet on its network)."""
+    gaps = missing_sides(path, settings, wallets, before, synced, closed, api, lookup, fallback=True)
     return {k: next(g.text for g in v if g.sync) for k, v in gaps.items() if any(g.sync for g in v)}
 
 
-def unpaired(path: Path, settings: Settings, wallets: list[Wallet], closed: Iterable[str] = ()) -> dict[str, list[Gap]]:
+def unpaired(path: Path, settings: Settings, wallets: list[Wallet], closed: Iterable[str] = (),
+             lookup: Lookup | None = None) -> dict[str, list[Gap]]:
     """The whole history: every transfer whose other side is a known account that doesn't have it, by account.
-    (Unknown senders are left out here: over the full history they would flag every outside deposit.)"""
-    return missing_sides(path, settings, wallets, set(), (), closed)
+    (Unknown senders are left out here: over the full history they would flag every outside deposit. Exchange
+    deposits count when `lookup`, best offline: only senders already looked up, names one of the user's wallets.)"""
+    return missing_sides(path, settings, wallets, set(), (), closed, (), lookup)
 
 
 def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before: set[LegKey], synced: Iterable[str],
-                  closed: Iterable[str] = (), api: Iterable[str] = ()) -> dict[str, list[Gap]]:
+                  closed: Iterable[str] = (), api: Iterable[str] = (), lookup: Lookup | None = None,
+                  fallback: bool = False) -> dict[str, list[Gap]]:
     """Transfers not in `before` whose other side is a known account still missing them.
 
     Returns {name for `run --only`: [one line per transfer]}: a wallet address (every addresses.csv row with it) or an exchange name.
@@ -319,7 +328,10 @@ def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before:
     (`awaiting_sync`), and, for a deposit from an address nobody recognises, the `api` exchanges (it may be one of
     their withdrawals; their sync only fetches the latest days). Skipped: the accounts just synced, gift recipients, unsupported
     chains, closed exchanges, and transfers already linked or whose tx the other wallet already has. Inactive wallets
-    are listed but not synced (sync=False): only their own Re-sync fetches them."""
+    are listed but not synced (sync=False): only their own Re-sync fetches them.
+    An exchange deposit names its tx hash and network but not the sender: `lookup` asks the chain who sent it, and
+    the sender, when it is one of the user's wallets, is synced. With `fallback`, a deposit whose sender can't be
+    looked up (no tx hash, no lookup for that chain, or it failed) syncs every listed wallet on its network."""
     if not path.exists():
         return {}
     with path.open(newline="") as f:
@@ -391,6 +403,31 @@ def missing_sides(path: Path, settings: Settings, wallets: list[Wallet], before:
             ex = exchanges.get(sub.split(":", 1)[1].lower())
             if ex:
                 add(ex, r, ex)
+            continue
+        if r["chain"] in exchanges.values() and r["subtype"] == "deposit_from_chain" \
+                and not r["amount"].startswith("-"):  # an on-chain deposit no wallet leg is linked to: who sent it?
+            net = network_chain(r.get("onchain_network", ""), settings)
+            if not net:  # the export doesn't name it: the one listed chain where the token is native, if just one
+                natives = {w.chain for w in ok if xnorm(settings.chains[w.chain].native_symbol) == xnorm(r["token"])}
+                net = natives.pop() if len(natives) == 1 else ""
+            here = [w for w in ok if w.chain == net]
+            txid = r.get("onchain_tx", "").strip()
+            if not here or (txid and any((net, i, h) in has_tx for w in here for i in ids[w.address]
+                                         for h in {txid, txid.lower()})):
+                continue
+            amt = f"{abs(Decimal(r['amount'])).normalize():f}"
+            what = f"{r['chain']} deposit of {amt} {r['token']} on {net}"
+            who = lookup(net, txid) if lookup and txid else None
+            if who is not None:  # an outside sender (not one of the user's wallets): nothing to sync
+                for a in sorted(who):
+                    for w in by_addr.get(_key(a), []):
+                        if w.chain == net:
+                            add(w.address, r, "", f"{what} came from {w.label or display_address(w.address)} "
+                                                  f"(tx {txid[:18]}…), which doesn't have it yet")
+            elif fallback:
+                why = "no on-chain tx hash in the exchange's record" if not txid else f"its sender can't be looked up on {net}"
+                for w in here:
+                    add(w.address, r, "", f"{what}: {why}, so every {net} wallet is synced to find it")
             continue
         if r["chain"] in exchanges.values():  # the exchange names the address, not the chain: one line for all its rows
             dest = by_addr.get(_key(r.get("withdrawal_address", "")), [])
@@ -526,13 +563,80 @@ class SyncJob:
                 "lines": n}
 
 
+@contextlib.contextmanager
+def _senders(root: Path, settings: Settings, offline: bool = False) -> Iterator[Lookup | None]:
+    """A sender lookup over the local store (live: asks the chain for what isn't cached), or None without a store."""
+    from ..senders import Senders
+    from ..store import Store
+
+    path = root / "data" / "txclass.sqlite"
+    if not path.exists():
+        yield None
+        return
+    try:
+        store = Store.read_only(path) if offline else Store(path)
+    except sqlite3.Error:
+        yield None
+        return
+    try:
+        yield Senders(settings, store, offline=offline)
+    finally:
+        store.close()
+
+
+def unpaired_now(root: Path, settings: Settings, wallets: list[Wallet], closed: Iterable[str] = ()) -> dict[str, list[Gap]]:
+    """`unpaired`, with exchange deposits whose sender was already looked up (no network)."""
+    with _senders(root, settings, offline=True) as lookup:
+        return unpaired(root / "classified.csv", settings, wallets, closed, lookup)
+
+
+# exchanges read through an API: the store source whose newest fetch is the last sync (before sync_times.json)
+API_SOURCES = {"OKX": "okx-api", "Gemini": "gemini-api", "Crypto.com": "cryptocom"}
+
+
+def last_synced(root: Path, wallets: list[Wallet], exchanges: Iterable[str],
+                ids: Callable[[Wallet], Iterable[str]] = lambda w: [w.address]) -> dict[str, int]:
+    """When each account was last fetched, by Wallet.key or exchange name (unix seconds). From sync_times.json,
+    which every fetch writes; an account fetched before that existed gets its newest cached response that names it
+    (`ids`: the ids its fetches use, e.g. a Cardano row's stake key). Missing: never recorded."""
+    out = dict(load_sync_times(root))
+    todo = [w for w in wallets if w.supported and not w.gift and w.key not in out]
+    exs = [e for e in exchanges if e not in out and e in API_SOURCES]
+    path = root / "data" / "txclass.sqlite"
+    if not (todo or exs) or not path.exists():
+        return out
+    try:
+        con = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True, timeout=1)
+        try:
+            rows = con.execute("SELECT source, params, fetched_at FROM raw_responses WHERE source NOT LIKE 'rpc:%' "
+                               "AND source NOT IN ('defillama', 'verify', 'txclass', 'sui-deepbook')").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return out
+    newest: dict[str, int] = {}
+    for src, _params, at in rows:
+        newest[src] = max(newest.get(src, 0), int(at))
+    for e in exs:
+        if newest.get(API_SOURCES[e]):
+            out[e] = newest[API_SOURCES[e]]
+    for w in todo:
+        keys = {f'"{i}"' for a in ids(w) for i in (a, a.lower())}
+        at = max((int(t) for _s, p, t in rows if any(k in p for k in keys)), default=0)
+        if at:
+            out[w.key] = at
+    return out
+
+
 class Syncer:
     """One sync at a time, in a background thread; `on_success` reloads the app's data."""
 
     def __init__(self, root: Path, on_success: Callable[[], None], settings: Settings | None = None,
-                 closed: Callable[[], Iterable[str]] = lambda: ()) -> None:
+                 closed: Callable[[], Iterable[str]] = lambda: (),
+                 unpaired_since: Callable[[set[LegKey]], list[str]] | None = None) -> None:
         self.root = root
         self.on_success = on_success
+        self.unpaired_since = unpaired_since  # after reloading: the job's new transfers no known account pairs
         self.settings = settings  # set: one-account syncs also sync the counterpart accounts of new transfers
         self.closed = closed
         self.job: SyncJob | None = None
@@ -601,8 +705,9 @@ class Syncer:
             done = list(follow or [])  # each account at most once per sync, so the chain ends
             hop = 0
             while rc == 0 and follow and self.settings:
-                more = counterparts(out, self.settings, read_wallets(self.root, self.settings), before, done,
-                                    self.closed(), api_exchanges(self.settings))
+                with _senders(self.root, self.settings) as lookup:
+                    more = counterparts(out, self.settings, read_wallets(self.root, self.settings), before, done,
+                                        self.closed(), api_exchanges(self.settings), lookup)
                 if not more:
                     job.log.append("No new transfers with other known accounts." if not hop else
                                    f"Followed transfers through {hop} round(s); nothing further to sync.")
@@ -628,6 +733,13 @@ class Syncer:
             if rc == 0:
                 job.log.append("Reloading portfolio and tax data…")
                 self.on_success()
+                lone = self.unpaired_since(start) if self.unpaired_since and self.settings else []
+                if lone:
+                    n = add_alerts(self.root, job.title, [f"Unpaired: {t}" for t in lone])
+                    job.log.append(f"Note: {len(lone)} new transfer(s) couldn't be paired with a known account "
+                                   f"({n} new on the Accounts page until dismissed). If the other side is yours, add "
+                                   "its address to addresses.csv and sync it:")
+                    job.log.extend(f"  {t}" for t in lone)
                 job.log.append("Done.")
         except Exception as e:  # keep the server up; show the failure on the page
             rc = rc or 1

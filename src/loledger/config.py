@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import os
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from importlib import resources
@@ -198,6 +200,36 @@ def save_paused(root: Path, paused: dict[str, str]) -> None:
              "# Edited by the Accounts page (⏸ / ▶); their stored history is still used.", "paused:"]
     lines += [f"  - {a}" + (f"  # {lab}" if lab else "") for a, lab in sorted(paused.items(), key=lambda x: x[1])]
     (root / SYNC_FILE).write_text("\n".join(lines if paused else lines[:2] + ["paused: []"]) + "\n")
+
+
+SYNC_TIMES = "data/sync_times.json"  # when each account was last fetched (the Accounts page's "Last synced")
+
+
+def sync_key(chain: str, kind: str, address: str) -> str:
+    """An account's key in sync_times.json: chain|address (EVM lower-cased), or an exchange's name alone."""
+    return f"{chain}|{address.lower() if kind == 'evm' else address}" if address else chain
+
+
+def load_sync_times(root: Path = Path(".")) -> dict[str, int]:
+    p = root / SYNC_TIMES
+    try:
+        return {str(k): int(v) for k, v in json.loads(p.read_text()).items()} if p.exists() else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def mark_synced(keys: list[str], root: Path = Path("."), at: int | None = None) -> None:
+    """Record that these accounts (sync_key) were fetched now."""
+    if not keys:
+        return
+    cur = load_sync_times(root)
+    now = int(time.time()) if at is None else at
+    cur.update({k: now for k in keys})
+    p = root / SYNC_TIMES
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cur, indent=1, sort_keys=True))
+    tmp.replace(p)
 
 
 def split_gifts(ws: list[WalletSpec]) -> tuple[list[WalletSpec], list[WalletSpec]]:

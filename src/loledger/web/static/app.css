@@ -216,3 +216,4 @@ details.lots td, details.lots th { padding: .15rem .5rem; }
 
 /* Transactions: a transfer with no other side */
 .unpaired-note { margin-top: .2rem; color: var(--neg); }
+.cp-own { font-weight: 500; }

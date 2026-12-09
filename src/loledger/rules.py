@@ -13,6 +13,7 @@ Order of evaluation:
 from __future__ import annotations
 
 import re
+import dataclasses
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -533,7 +534,7 @@ def dedupe_gas(rows: list[Classified]) -> int:
 def link_same_tx_internal(rows: list[Classified]) -> int:
     """An outflow whose exact amount lands in another listed wallet in the same tx is internal, whatever
     the sender-side counterparty says (Solana: the recipient's token account, not its owner). The native
-    rent the sender paid in that tx to the same token account is booked as account rent."""
+    rent paid with it is `mark_account_rent`."""
     ins: dict[tuple[str, str, str, Decimal], list[Classified]] = defaultdict(list)
     for r in rows:
         m = r.movement
@@ -552,13 +553,88 @@ def link_same_tx_internal(rows: list[Classified]) -> int:
         r.reason = (f"the same amount arrived in listed wallet {hit.movement.wallet[:8]}… in this tx "
                     f"(counterparty {m.counterparty[:8]}… is its token account)")
         n += 1
-        for o in rows:
-            om = o.movement
-            if om.chain == m.chain and om.tx_hash == m.tx_hash and om.wallet == m.wallet and om is not m \
-                    and om.asset_id == NATIVE_ASSET and om.amount < 0 and om.counterparty == m.counterparty \
-                    and o.classification == Cls.TRANSFER:
-                o.classification, o.subtype, o.confidence = Cls.OTHER, "account_rent", 1.0
-                o.reason = "rent deposit for the recipient's new token account, paid with the transfer"
+    return n
+
+
+def mark_account_rent(rows: list[Classified]) -> int:
+    """A token sent to an own wallet or an exchange (once linked) can come with a native outflow to the same
+    counterparty in the same tx: rent for the recipient's new token account (Solana), a cost of the transfer.
+    Run after exchange deposits are linked."""
+    sent: set[tuple[str, str, str, str]] = {
+        (r.movement.chain, r.movement.tx_hash, r.movement.wallet, r.movement.counterparty) for r in rows
+        if r.movement.amount < 0 and r.movement.asset_id != NATIVE_ASSET and r.classification == Cls.INTERNAL_TRANSFER}
+    n = 0
+    for o in rows:
+        om = o.movement
+        if om.chain == "Solana" and om.asset_id == NATIVE_ASSET and om.amount < 0 and o.classification == Cls.TRANSFER \
+                and (om.chain, om.tx_hash, om.wallet, om.counterparty) in sent:
+            o.classification, o.subtype, o.confidence = Cls.OTHER, "account_rent", 1.0
+            o.reason = "rent deposit for the recipient's new token account, paid with the transfer"
+            n += 1
+    return n
+
+
+WRAPPED_NATIVE = {"WETH", "WAVAX", "WPOL", "WMATIC", "WXDAI", "WBNB"}
+
+
+def mark_bridge_fees(rows: list[Classified]) -> int:
+    """A token bridged with some native coin sent along (e.g. the ETH Arbitrum's gateway charges to deliver a token
+    on L2): when the matched arrival on the other chain has no native coin, that native coin was a fee for the
+    crossing, not funds crossing. Run after matching (it needs linked_tx_hash)."""
+    by_tx: dict[str, list[Classified]] = defaultdict(list)
+    for r in rows:
+        by_tx[r.movement.tx_hash].append(r)
+    n = 0
+    for r in rows:
+        m = r.movement
+        if r.subtype != "bridge_out" or m.asset_id != NATIVE_ASSET or m.amount >= 0 or not r.linked_tx_hash:
+            continue
+        if not any(o.subtype == "bridge_out" and o.movement.asset_id != NATIVE_ASSET and o.movement.amount < 0
+                   and o.movement.wallet == m.wallet for o in by_tx[m.tx_hash]):
+            continue  # native coin bridged on its own: it crosses
+        dest = by_tx.get(r.linked_tx_hash, [])
+        if not dest or any(d.movement.amount > 0 and (d.movement.asset_id == NATIVE_ASSET
+                                                     or d.movement.symbol.upper() in WRAPPED_NATIVE) for d in dest):
+            continue
+        r.classification, r.subtype, r.confidence = Cls.OTHER, "bridge_fee", 1.0
+        r.reason = (f"{m.symbol} paid to the bridge with the token it carried; none arrived on the other side "
+                    f"({r.linked_tx_hash[:12]}…), so it paid for the crossing (a small sale at its value)")
+        n += 1
+    return n
+
+
+def link_own_sponsor(rows: list[Classified]) -> int:
+    """One own wallet loses a coin to another own wallet in a tx, and the receiver booked the same amount as coming
+    from someone else (Cardano: a receiving wallet's legs all name the tx's first script input, though another own
+    wallet put in e.g. the min-ADA of the output): both legs are an own transfer. A coin the sender only passed
+    through (its legs for it net to zero, e.g. an airdrop it sponsored) is left alone."""
+    net: dict[tuple[str, str, str, str], Decimal] = defaultdict(Decimal)
+    for r in rows:
+        m = r.movement
+        net[(m.chain, m.tx_hash, m.wallet, m.asset_id)] += m.amount
+    ins: dict[tuple[str, str, str, str, Decimal], list[Classified]] = defaultdict(list)
+    for r in rows:
+        m = r.movement
+        if m.amount > 0 and r.classification not in (Cls.INTERNAL_TRANSFER, Cls.FAILED):
+            ins[(m.chain, m.tx_hash, m.wallet, m.asset_id, m.amount)].append(r)
+    n = 0
+    for r in rows:
+        m = r.movement
+        if m.amount >= 0 or m.counterparty == m.wallet or net[(m.chain, m.tx_hash, m.wallet, m.asset_id)] > m.amount / 2:
+            continue  # only what the sender really lost (not a passthrough)
+        hit = next((x for x in ins.get((m.chain, m.tx_hash, m.counterparty, m.asset_id, -m.amount), [])
+                    if x.movement.counterparty != m.wallet), None)
+        if hit is None:
+            continue
+        ins[(m.chain, m.tx_hash, m.counterparty, m.asset_id, -m.amount)].remove(hit)
+        hm = hit.movement
+        was = hm.counterparty
+        r.classification, r.subtype, r.confidence = Cls.INTERNAL_TRANSFER, "", 1.0
+        r.reason = f"sent to listed wallet {hm.wallet[:12]}… in this tx"
+        hit.classification, hit.subtype, hit.confidence = Cls.INTERNAL_TRANSFER, "", 1.0
+        hit.movement = dataclasses.replace(hm, counterparty=m.wallet)
+        hit.reason = f"put in by listed wallet {m.wallet[:12]}…, which signed/funded this tx (was booked from {was[:12]}…)"
+        n += 1
     return n
 
 

@@ -66,6 +66,7 @@
           <td class="r">{% if r.account %}<a href="{{ url_for('portfolio', account=r.account) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ r.v.mv|money(cents=False) }}</a>{% else %}{{ r.v.mv|money(cents=False) }}{% endif %}{% set st = r.sub_mv - r.locked_mv %}{% if st >= 0.005 %}<div class="muted small" title="Held in its stake accounts (not included above)">+ {{ st|money }} staked</div>{% endif %}{% if r.locked_mv >= 0.005 %}<div class="muted small" title="In open orders, stake or vaults it funded (not included above): expand the row">+ {{ r.locked_mv|money }} locked in DeFi</div>{% endif %}</td>
         {% elif r.dup %}<td class="r muted small" colspan="3">same wallet as above</td>
         {% else %}<td class="r muted">—</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
+        <td class="small">{% if w.supported and not w.gift %}{{ synced_at(synced.get(w.key)) }}{% endif %}</td>
         <td class="r">{% if w.supported and not w.gift %}
           <form method="post" action="{{ url_for('account_sync') }}" class="inline" onclick="event.stopPropagation()">
             <input type="hidden" name="chain" value="{{ w.chain }}"><input type="hidden" name="address" value="{{ w.address }}">
@@ -78,7 +79,7 @@
               title="{{ 'Mark active: include it in Re-sync all again' if w.inactive else 'Mark inactive: skip it in Re-sync all and follow-up syncs (its history is kept; ↻ Re-sync still fetches it)' }}">{{ '▶' if w.inactive else '⏸' }}</button>
           </form>{% endif %}</td>
       </tr>
-      {% if r.v %}{{ detail(id, r.assets, 6, r.locked) }}{% endif %}
+      {% if r.v %}{{ detail(id, r.assets, 7, r.locked) }}{% endif %}
       {% for x in r.subs %}{% set sa = x.s %}{% set sid = id ~ '-s' ~ loop.index %}
       <tr class="subrow{{ ' asset' if x.assets }}{{ ' inactive' if x.skipped and not sa.closed }}" data-parent="{{ id }}" hidden
         {% if x.assets %}onclick="toggleDetail('{{ sid }}')" title="Show what this stake account holds"{% endif %}>
@@ -93,6 +94,7 @@
         {% if x.v %}<td class="r">{{ x.v.assets }}</td><td class="r">{{ x.v.cost|money(cents=False) }}</td>
           <td class="r"><a href="{{ url_for('portfolio', account=sa.key) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ x.v.mv|money(cents=False) }}</a></td>
         {% else %}<td class="r muted">0</td><td class="r muted">$0</td><td class="r muted">$0</td>{% endif %}
+        <td class="muted small" title="Stake accounts are fetched by their wallet's sync">with its wallet</td>
         <td class="r">{% if not sa.closed %}
           <form method="post" action="{{ url_for('account_status') }}" class="inline" onclick="event.stopPropagation()">
             <input type="hidden" name="sub" value="1"><input type="hidden" name="address" value="{{ sa.address }}">
@@ -101,20 +103,21 @@
               title="{{ 'Resume: sync it with its wallet again' if sa.paused else 'Pause: syncs of its wallet skip it (its history is kept; saved in sync.yaml)' }}">{{ '▶' if sa.paused else '⏸' }}</button>
           </form>{% endif %}</td>
       </tr>
-      {% if x.assets %}{{ detail(sid, x.assets, 6) }}{% endif %}
+      {% if x.assets %}{{ detail(sid, x.assets, 7) }}{% endif %}
       {% endfor %}
 {% endmacro %}
 {% macro folded(rs, zid, text, tip) %}
     <tbody><tr class="asset" onclick="toggleDetail('{{ zid }}')" title="{{ tip }}">
       {% set np = rs|map(attribute='w')|selectattr('inactive')|list|length %}
       {% set no = rs|map(attribute='sub_open')|sum(start=[])|list|length %}
-      <td colspan="6">{{ caret(zid) }}<span class="muted">{{ text }}</span>{% if np %}
+      <td colspan="7">{{ caret(zid) }}<span class="muted">{{ text }}</span>{% if np %}
         <span class="chip" title="Skipped by Re-sync all and follow-up syncs; expand to see them">{{ np }} inactive</span>{% endif %}{% if no %}
         <span class="chip warn" title="Stake accounts under these wallets that still exist on-chain: expand to see them">{{ no }} open stake account{{ 's' if no != 1 }}</span>{% endif %}</td></tr></tbody>
     <tbody id="d-{{ zid }}" hidden>
     {% for r in rs %}{{ wallet_row(r, zid ~ '-' ~ loop.index) }}{% endfor %}
     </tbody>
 {% endmacro %}
+{% macro synced_at(ts) %}{% if ts %}<span title="{{ ts|datetime }} UTC">{{ ts|ago }}</span>{% else %}<span class="muted" title="Not recorded yet: the next sync of this account records it">—</span>{% endif %}{% endmacro %}
 {% macro caret(id) %}<span class="caret" id="c-{{ id }}">▸</span>{% endmacro %}
 <div class="head-row">
   <h1>Accounts</h1>
@@ -128,7 +131,8 @@
 {% if alerts %}
 <section class="card alerts" id="alerts">
   <div class="chain-head"><span class="sym">!</span><h2>Sync warnings</h2>
-    <span class="muted small">kept until you dismiss them</span>
+    <span class="muted small">kept until you dismiss them{% if alerts|selectattr('unpaired')|list %} ·
+      <a href="{{ url_for('transactions', unpaired='any', sort='unpaired') }}">see every unpaired transfer</a>{% endif %}</span>
     {% if alerts|length > 1 %}<form method="post" action="{{ url_for('alerts_dismiss') }}" class="right">
       <input type="hidden" name="all" value="1"><button class="btn ghost small">Dismiss all</button></form>{% endif %}</div>
   {% for a in alerts %}
@@ -181,8 +185,8 @@
   <div class="chain-head"><span class="sym">⇄</span><h2>Exchanges</h2>
     <span class="muted small">read from export files in <code>exports/</code> or API keys in <code>.env</code>; re-read on every sync</span>
     <span class="right">{{ exchanges|selectattr('v')|map(attribute='v')|map(attribute='mv')|sum|money(cents=False) }}</span></div>
-  <table class="t fixed"><colgroup><col style="width:35%"><col style="width:22%"><col style="width:8%"><col style="width:11%"><col style="width:11%"><col style="width:13%"></colgroup>
-    <thead><tr><th>Exchange</th><th>Source</th><th class="r">Assets</th><th class="r">Cost basis</th><th class="r">Value</th><th></th></tr></thead>
+  <table class="t fixed"><colgroup><col style="width:31%"><col style="width:20%"><col style="width:7%"><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:12%"></colgroup>
+    <thead><tr><th>Exchange</th><th>Source</th><th class="r">Assets</th><th class="r">Cost basis</th><th class="r">Value</th><th title="When this account was last fetched by a sync">Last synced</th><th></th></tr></thead>
     <tbody>
     {% for e in exchanges %}{% set id = 'x' ~ loop.index %}
       <tr class="asset" onclick="toggleDetail('{{ id }}')" title="Show what is held on {{ e.name }}"><td>{{ caret(id) }}{{ e.name }}{% if e.closed %}<span class="chip" title="Closed {{ e.closed }} (tax_profile.yaml closed_accounts); its history is still used">Closed {{ e.closed }}</span>{% endif %}</td>
@@ -190,12 +194,13 @@
         {% if e.v %}<td class="r">{{ e.v.assets }}</td><td class="r">{{ e.v.cost|money(cents=False) }}</td>
           <td class="r"><a href="{{ url_for('portfolio', account=e.name) }}" onclick="event.stopPropagation()" title="Open in Portfolio">{{ e.v.mv|money(cents=False) }}</a></td>
         {% else %}<td class="r muted">—</td><td class="r muted">—</td><td class="r muted">—</td>{% endif %}
+        <td class="small">{{ synced_at(synced.get(e.name)) }}</td>
         <td class="r">{% if not e.closed %}<form method="post" action="{{ url_for('account_sync') }}" class="inline" onclick="event.stopPropagation()">
             <input type="hidden" name="exchange" value="{{ e.name }}">
             <button class="btn ghost small" {{ 'disabled' if job and job.running }}
               title="{{ 'Fetch new activity from the API, then re-classify' if 'API' in e.source else 'Re-read ' ~ e.source ~ ' (download newer exports there first), then re-classify' }}">↻ Re-sync</button>
           </form>{% endif %}</td></tr>
-      {{ detail(id, e.assets, 6, e.locked) }}
+      {{ detail(id, e.assets, 7, e.locked) }}
     {% endfor %}
     </tbody>
   </table>
@@ -207,8 +212,8 @@
   <div class="chain-head">{% set logo = chain_logo(chain) %}{% if logo %}<img class="sym logo" src="{{ logo }}" alt="">{% else %}<span class="sym">{{ chain[:1] }}</span>{% endif %}<h2>{{ chain }}</h2>
     <span class="muted small">{{ rows|length }} {{ 'wallet' if rows|length == 1 else 'wallets' }}</span>
     <span class="right">{{ mv|money(cents=False) }}</span></div>
-  <table class="t fixed"><colgroup><col style="width:35%"><col style="width:22%"><col style="width:8%"><col style="width:11%"><col style="width:11%"><col style="width:13%"></colgroup>
-    <thead><tr><th>Label</th><th>Address</th><th class="r">Assets</th><th class="r">Cost basis</th><th class="r">Value</th><th></th></tr></thead>
+  <table class="t fixed"><colgroup><col style="width:31%"><col style="width:20%"><col style="width:7%"><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:12%"></colgroup>
+    <thead><tr><th>Label</th><th>Address</th><th class="r">Assets</th><th class="r">Cost basis</th><th class="r">Value</th><th title="When this account was last fetched by a sync">Last synced</th><th></th></tr></thead>
     <tbody>
     {% set hid = rows|selectattr('hidden')|list %}{% set nz = hid|selectattr('zero')|list|length %}
     {% set ni = hid|map(attribute='w')|selectattr('inactive')|list|length %}{% set fold = hid|length > 1 or ni %}

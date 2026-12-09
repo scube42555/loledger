@@ -65,6 +65,21 @@ def price(v: Any) -> str:
 SHORT_ID = re.compile(r"[\w#]+…[\w#]*")
 
 
+def ago(ts: Any, now: float | None = None) -> str:
+    """'just now', '5 min ago', '3 h ago', '4 days ago', else the date."""
+    t = int(ts)
+    d = (time.time() if now is None else now) - t
+    if d < 90:
+        return "just now"
+    if d < 90 * 60:
+        return f"{round(d / 60)} min ago"
+    if d < 36 * 3600:
+        return f"{round(d / 3600)} h ago"
+    if d < 14 * 86400:
+        return f"{round(d / 86400)} days ago"
+    return datetime.fromtimestamp(t, UTC).strftime("%b %d, %Y")
+
+
 def xid(full: Any, head: int = 10, tail: int = 6, cls: str = "") -> Markup:
     """A long id (address, tx, order) shown shortened; a click shows it in full (base.html)."""
     full = str(full or "")
@@ -88,9 +103,11 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
     data = AppData(root, pre, post)
-    syncer = acc.Syncer(root, data.refresh, data.settings, lambda: data.profile.closed_accounts)
+    syncer = acc.Syncer(root, data.refresh, data.settings, lambda: data.profile.closed_accounts, data.new_unpaired)
     app.jinja_env.filters.update(money=money, qty=qty, price=price, addr=display_address, xid=xid, xbtn=xbtn,
-                                 datefmt=lambda ts: datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d"))
+                                 datefmt=lambda ts: datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d"),
+                                 datetime=lambda ts: datetime.fromtimestamp(int(ts), UTC).strftime("%Y-%m-%d %H:%M"),
+                                 ago=ago)
     logos = {f.stem for f in (Path(__file__).parent / "static" / "chains").glob("*.webp")}
 
     def chain_logo(chain: str) -> str:
@@ -258,10 +275,12 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             names[w.address] = f"{names[w.address]} · {n}" if w.address in names else n
         unpaired = [(names.get(k, k), v) for k, v in data.unpaired().items()]
         gifts = gift_recipients(wallets)
+        synced = data.last_synced(wallets, [e["name"] for e in ex])
         return render_template("accounts.html", groups=[(c, groups[c], chain_mv[c]) for c in order], exchanges=ex,
+                               synced=synced,
                                unpaired=unpaired, gifts=gifts, can_sync=any(g.sync for _, gaps in unpaired for g in gaps),
                                chains=acc.chain_choices(data.settings), job=syncer.job, error=error,
-                               alerts=acc.load_alerts(root),
+                               alerts=[{**a, "unpaired": a["text"].startswith("Unpaired:")} for a in acc.load_alerts(root)],
                                form=form or {}, n_wallets=len(wallets), total=sum(chain_mv.values(), Decimal(0))
                                + sum((e["v"]["mv"] for e in ex if e["v"]), Decimal(0)))
 
@@ -573,6 +592,25 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         return redirect(url_for("tax", year=year) + "#docs")
 
     # -- transactions -----------------------------------------------------------------------------
+    @app.post("/transactions/spam")
+    def transactions_spam() -> Any:
+        """Mark a received token as spam (or undo that): overrides.yaml + classified.csv, then reload."""
+        from . import spam
+
+        back = request.form.get("next", "")
+        back = back if back.startswith("/transactions") else url_for("transactions")
+        m = spam.Mark(*(request.form.get(k, "") for k in ("chain", "tx", "wallet", "token")))
+        if syncer.busy:
+            msg = "A sync is running: try again when it finishes."
+        elif request.form.get("undo"):
+            msg = f"Undone: {m.token} is no longer marked as spam." if spam.unmark(root, m) else "Nothing to undo."
+            data.refresh()
+        else:
+            msg = (f"{m.token} marked as spam (saved in overrides.yaml). Tick Include spam to see it or undo it."
+                   if spam.mark(root, m) else "That receipt wasn't found in classified.csv.")
+            data.refresh()
+        return redirect(back + ("&" if "?" in back else "?") + urlencode({"notice": msg}))
+
     @app.get("/transactions")
     def transactions() -> str:
         txs = data.transactions()
@@ -591,7 +629,11 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                all=len(txs), page=page, pages=pages, f=f, qs=qs, accounts=accts, assets=assets,
                                chains=[(c, c) for c in sorted({t.chain for t in txs})], kinds=[(k, k) for k in txn.KINDS],
                                value=sum((t.value for t in hits), Decimal(0)),
-                               fees=sum((t.fee_usd or 0 for t in hits), Decimal(0)))
+                               fees=sum((t.fee_usd or 0 for t in hits), Decimal(0)),
+                               explorers={c.name: c.explorer_web for c in data.settings.chains.values() if c.explorer_web},
+                               notice=request.args.get("notice", ""),
+                               here=url_for("transactions") + "?" + urlencode([(k, v) for k, v in request.args.items(multi=True)
+                                                                               if k != "notice"]))
 
     @app.get("/transactions.csv")
     def transactions_csv() -> Response:

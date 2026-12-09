@@ -67,6 +67,14 @@ class Store:
             self.conn.execute("ALTER TABLE txs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")
         self.stats = CacheStats()
 
+    @classmethod
+    def read_only(cls, path: Path | str) -> Store:
+        """Reads only (no schema writes), so a running sync's write lock never blocks it. Raises if it's missing."""
+        self = cls.__new__(cls)
+        self.conn = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True, timeout=1)
+        self.stats = CacheStats()
+        return self
+
     def close(self) -> None:
         self.conn.close()
 

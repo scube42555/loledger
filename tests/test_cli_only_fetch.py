@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from loledger import cli
-from loledger.config import load_settings
+from loledger.config import load_settings, load_sync_times
 from loledger.store import Store
 
 
@@ -35,8 +35,8 @@ def test_inactive_wallets_are_fetched_only_when_named(tmp_path: Path, monkeypatc
                                             "SoOld,Solana,Old stakes,inactive\nSoGone,Solana,Gone,Deprecated\n")
     fetched: list[list[str]] = []
     monkeypatch.setattr(cli, "_fetch_solana", lambda chain, ws, store, paused=None: fetched.append([w.address for w in ws]))
-    monkeypatch.setattr(cli, "_fetch_exchanges", lambda settings, store: None)  # no live exchange APIs
-    monkeypatch.setattr(cli, "_load_file_exchanges", lambda settings, store, only=None: [])
+    monkeypatch.setattr(cli, "_fetch_exchanges", lambda settings, store: False)  # no live exchange APIs
+    monkeypatch.setattr(cli, "_load_file_exchanges", lambda settings, store, only=None, synced=None: [])
     monkeypatch.chdir(tmp_path)
 
     def fetch(only: list[str] | None = None, include: bool = False) -> list[str]:
@@ -48,4 +48,6 @@ def test_inactive_wallets_are_fetched_only_when_named(tmp_path: Path, monkeypatc
     assert fetch() == ["SoLive"]  # Sync all
     assert fetch(["Solana"]) == ["SoLive"]  # a whole chain
     assert fetch(["SoOld"]) == ["SoOld"]  # its own Re-sync forces it
+    times = load_sync_times()  # each fetch records the accounts it fetched (sync_times.json)
+    assert set(times) == {"Solana|SoLive", "Solana|SoOld"}
     assert fetch(include=True) == ["SoLive", "SoOld", "SoGone"]
