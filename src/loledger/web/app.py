@@ -249,11 +249,11 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
             for r in rs:  # shown as $0 (value rounds to whole dollars): folded under one "zero-balance" row
                 r["zero"] = r["v"] is not None and r["v"]["mv"] + r["sub_mv"] < Decimal("0.5")
                 r["hidden"] = r["zero"] or (r["w"].inactive and r["v"] is not None)  # inactive: skipped by syncs
-        def ex_source(name: str) -> str:
-            from ..adapters.exchange import gemini, okx
+        api_live = set(acc.api_exchanges(data.settings))
 
+        def ex_source(name: str) -> str:
             c = data.settings.chains.get(name)
-            if c is not None and (c.parser == "okx" and okx.has_keys() or c.parser == "gemini" and gemini.has_keys()):
+            if c is not None and c.export and name in api_live:
                 return f"API (keys in .env) + export files in {c.export}"
             if c is not None and c.export:
                 return f"export files in {c.export}"
