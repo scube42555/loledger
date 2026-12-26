@@ -224,3 +224,43 @@ def test_wallet_signed_relock_keeps_the_order_open() -> None:
         == {(Cls.OTHER, "order_updated", "fee")}
     assert {(r.classification, r.linked_tx_hash) for r in rows if r.tx.tx_hash == "c1"} == {(Cls.ORDER_CANCELLED, "o1")}
     assert {r.subtype for r in rows if r.tx.tx_hash == "o1"} == {"unknown:cancelled"}
+
+
+LOCK = bech(0x71, "55" * 28)  # enterprise script address (addr1w…): a 2-of-2 lock, no stake key
+
+
+def test_script_lock_listed_by_address_is_its_own_wallet() -> None:
+    own = {S, LOCK}
+    fund = tx("k1", 1, [io("p", 0, WALLET_ADDR, S, 100)],
+              [io("k1", 0, LOCK, None, 5), io("k1", 1, WALLET_ADDR, S, 94.8)])
+    # key wallet signs and pays the fee; the lock's 5 ADA goes 4 to an outsider, 1 back to the key wallet
+    spend = tx("k2", 2, [io("k1", 0, LOCK, None, 5), io("k1", 1, WALLET_ADDR, S, 2)],
+               [io("k2", 0, EOA_ADDR, OTHER_STAKE, 4), io("k2", 1, WALLET_ADDR, S, 2.8)])
+    # a native multisig spending alone pays its own fee
+    alone = tx("k3", 3, [io("k9", 0, LOCK, None, 10)],
+               [io("k3", 0, EOA_ADDR, OTHER_STAKE, 4), io("k3", 1, LOCK, None, 5.8)])
+    lm, lt = normalize(CHAIN, CardanoRawBundle(stake=LOCK, txs={t["tx_hash"]: t for t in (fund, spend, alone)}), own)
+    legs = {(m.tx_hash, m.counterparty): m.amount for m in lm}
+    assert legs == {("k1", S): Decimal(5), ("k2", S): Decimal(-1), ("k2", EOA_ADDR): Decimal(-4),
+                    ("k3", EOA_ADDR): Decimal(-4)}
+    assert lt["k3"].tx_from == LOCK and lt["k2"].tx_from == S  # the k3 fee is the lock's own gas
+    km, _ = normalize(CHAIN, CardanoRawBundle(stake=S, txs={t["tx_hash"]: t for t in (fund, spend)}), own)
+    assert {(m.tx_hash, m.counterparty): m.amount for m in km} == {
+        ("k1", LOCK): Decimal(-5), ("k2", LOCK): Decimal(5), ("k2", EOA_ADDR): Decimal(-4)}
+
+
+def test_wallet_without_stake_key_is_fetched_by_address(tmp_path: Any) -> None:
+    from loledger.adapters.cardano.fetch import KoiosClient
+
+    class Http:
+        calls: list[str] = []
+
+        def request_json(self, method: str, url: str, **kw: Any) -> Any:
+            self.calls.append(url.rsplit("/", 1)[1])
+            return [{"tx_hash": "k1", "block_height": 7}] if url.endswith("address_txs") else []
+
+    store = Store(tmp_path / "s.sqlite")
+    http = Http()
+    k = KoiosClient(CHAIN, store, http)  # type: ignore[arg-type]
+    assert [r["tx_hash"] for r in k.wallet_txs(LOCK)] == ["k1"] and http.calls == ["address_txs"]
+    assert k.cached_through(LOCK) == 7

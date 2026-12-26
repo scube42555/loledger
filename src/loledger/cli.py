@@ -21,7 +21,7 @@ from typing import Any
 
 from .adapters.evm.fetch import EvmFetcher
 from .adapters.evm.normalize import balances
-from .adapters.cardano.fetch import CardanoFetcher
+from .adapters.cardano.fetch import CardanoFetcher, is_stake
 from .adapters.cardano.normalize import current_epoch as cardano_current_epoch
 from .adapters.cardano.normalize import normalize as normalize_cardano
 from .adapters.cardano.normalize import reward_account, reward_account_movements
@@ -644,6 +644,8 @@ def _fetch_cardano(args: argparse.Namespace, chain: Any, ws: list[WalletSpec], s
         store.upsert_txs(txs.values())
         spec = WalletSpec(address=stake, chain=chain, label="")
         _print_wallet_summary(spec, {"txs": list(bundle.txs.values())}, moves, txs)
+        if not is_stake(stake):  # an address with no stake key (e.g. a script lock): no reward account
+            continue
         rmoves, rtxs = reward_account_movements(chain, stake, fetcher.koios.reward_history(stake), txs,
                                                 cardano_current_epoch(time.time()))
         store.replace_wallet_movements(chain.name, reward_account(stake), rmoves)
@@ -826,11 +828,22 @@ def _verify_cardano(ws: list[WalletSpec], store: Store) -> int:
     stakes = sorted(set(fetcher.resolve([w.address for w in ws]).values()))
     http = fetcher.koios.http
     url = fetcher.koios.url
-    info = {a["stake_address"]: a for a in http.request_json("POST", f"{url}/account_info",
-                                                               json_body={"_stake_addresses": stakes})}
+    keys = [st for st in stakes if is_stake(st)]
+    info: dict[str, dict[str, Any]] = {}
     assets: dict[str, dict[str, int]] = defaultdict(dict)
-    for a in http.request_json("POST", f"{url}/account_assets", json_body={"_stake_addresses": stakes}):
-        assets[a["stake_address"]][f"{a['policy_id']}.{a['asset_name'] or ''}"] = int(a["quantity"])
+    if keys:
+        info = {a["stake_address"]: a for a in http.request_json("POST", f"{url}/account_info",
+                                                                   json_body={"_stake_addresses": keys})}
+        for a in http.request_json("POST", f"{url}/account_assets", json_body={"_stake_addresses": keys}):
+            assets[a["stake_address"]][f"{a['policy_id']}.{a['asset_name'] or ''}"] = int(a["quantity"])
+    plain = [st for st in stakes if not is_stake(st)]  # wallets listed by an address with no stake key
+    if plain:
+        for a in http.request_json("POST", f"{url}/address_info", json_body={"_addresses": plain}):
+            info[a["address"]] = {"total_balance": a.get("balance") or 0, "rewards_available": 0}
+            for u in a.get("utxo_set") or []:
+                for x in u.get("asset_list") or []:
+                    k = f"{x['policy_id']}.{x['asset_name'] or ''}"
+                    assets[a["address"]][k] = assets[a["address"]].get(k, 0) + int(x["quantity"])
     txs = store.load_txs(chain.name)
     bad = 0
     for st in stakes:

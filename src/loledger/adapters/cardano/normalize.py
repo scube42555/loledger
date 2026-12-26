@@ -87,14 +87,14 @@ class _Owner:
     def wallet_of(self, io: dict[str, Any]) -> str | None:
         """Which listed wallet (if any) controls this input/output."""
         addr = io["payment_addr"]["bech32"]
+        if addr in self.all:  # address listed directly (enterprise, or a script such as a multisig lock)
+            return str(addr)
         pa = parse_address(addr)
         if pa is None or not pa.is_key_payment:
             return None
         st = io.get("stake_addr")
         if st and st in self.all:
             return str(st)
-        if addr in self.all:  # enterprise address listed directly
-            return str(addr)
         return None
 
 
@@ -116,6 +116,8 @@ def build_tx(chain: ChainConfig, t: dict[str, Any], datums: dict[str, Any], owne
         if pa and pa.is_key_payment:
             signer = owner.wallet_of(i) or i.get("stake_addr") or i["payment_addr"]["bech32"]
             break
+    else:  # no key input: a native-script wallet (e.g. a multisig lock) spending and paying its own fee
+        signer = next((w for i in t["inputs"] if (w := owner.wallet_of(i))), "")
     script_outputs: dict[str, Any] = {}
     for o in t["outputs"]:
         pa = parse_address(o["payment_addr"]["bech32"])
@@ -209,6 +211,16 @@ def normalize(chain: ChainConfig, bundle: CardanoRawBundle, all_wallets: set[str
                     nw[(addr, k)] -= v
 
         signed = bool(w_in)
+        # Another party paid the fee (a listed script lock spent in a tx a key wallet signed and funded): its
+        # contribution reaches S net of the fee, which the signer books as its own gas.
+        fee_by_other = signed and tx.tx_from != S
+        if fee_by_other:
+            payer = next((i["payment_addr"]["bech32"] for i in t["inputs"] if owner.wallet_of(i) != S
+                          and (pa := parse_address(i["payment_addr"]["bech32"])) and pa.is_key_payment), None)
+            if payer is None:
+                fee_by_other = False
+            else:
+                nw[(payer, NATIVE_ASSET)] -= int(t["fee"])
         if not signed and not w_out:
             continue  # tx touches only scripts carrying our stake key (e.g. order fills paid elsewhere)
 
@@ -241,7 +253,7 @@ def normalize(chain: ChainConfig, bundle: CardanoRawBundle, all_wallets: set[str
                 legs.append(mk(t, f"mint:{asset_key(a)[:16]}", asset_key(a), int(a["quantity"]), MINT_CP, refs=[],
                                source="mint"))
             # reconcile: wallet_out - wallet_in == sum(legs) - fee
-            fee = int(t["fee"])
+            fee = 0 if fee_by_other else int(t["fee"])
             assets = set(w_in) | set(w_out) | {m.asset_id for m in legs}
             for asset in assets:
                 legsum = sum(int(m.amount.scaleb(m.decimals)) for m in legs if m.asset_id == asset)

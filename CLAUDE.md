@@ -44,7 +44,9 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    - **Avalanche atomic C↔P/X imports/exports** (`adapters/evm/atomic.py`): found by comparing computed
      balances against `balancehistory` and bisecting to the exact block.
    - **Cardano:** Koios `account_txs` + `tx_info` + `datum_info`. A wallet is a stake key; addr1 rows resolve
-     to it. Partial-fill txs that never pay the wallet are found by walking back from the final fill.
+     to it. An address with no stake key (enterprise, or a script such as a 2-of-2 bridge lock) is a wallet of its own,
+     fetched by `address_txs` (`fetch.is_stake`); its outputs are its funds even when the payment part is a script,
+     and when a key wallet signs and pays the fee for spending it, that fee comes off the signer's leg, not the lock's. Partial-fill txs that never pay the wallet are found by walking back from the final fill.
    - **Solana:** each wallet's stake accounts are found in its history (`stake_accounts`, cached per wallet as
      `solana_stake_accounts`) and fetched as accounts of their own, with per-epoch inflation rewards. Don't list
      them in addresses.csv. Rewards of completed epochs are cached per (epoch, stake account)

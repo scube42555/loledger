@@ -21,6 +21,11 @@ from .address import parse_address
 log = logging.getLogger(__name__)
 
 TX_BATCH = 50
+
+
+def is_stake(wallet: str) -> bool:
+    """A wallet id is a stake address, or else an address with no stake key (enterprise / script) listed itself."""
+    return wallet.startswith(("stake1", "stake_test1"))
 LIST_PAGE = 1000
 
 
@@ -67,13 +72,34 @@ class KoiosClient:
                 return rows
             offset += LIST_PAGE
 
+    def address_txs(self, address: str) -> list[dict[str, Any]]:
+        """Txs touching one address: for a wallet id with no stake key (enterprise / script address, e.g. a
+        multisig lock), which account_txs can't list."""
+        rows: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            params = {"offset": offset, "limit": LIST_PAGE, "order": "block_height.asc"}
+            page = self._call("POST", "address_txs", params=params, body={"_addresses": [address]}, tail=True)
+            rows.extend(page)
+            if len(page) < LIST_PAGE:
+                return rows
+            offset += LIST_PAGE
+
+    def wallet_txs(self, wallet: str) -> list[dict[str, Any]]:
+        return self.account_txs(wallet) if is_stake(wallet) else self.address_txs(wallet)
+
     def cached_through(self, stake: str) -> int | None:
         """Newest block in this wallet's own tx list as last fetched (cache only, no network); None if never."""
         best: int | None = None
         offset = 0
         while True:
-            page = self.store.get_raw(self.source, "account_txs", {"_stake_address": stake, "offset": offset,
-                                                                    "limit": LIST_PAGE, "order": "block_height.asc"})
+            if is_stake(stake):
+                page = self.store.get_raw(self.source, "account_txs", {"_stake_address": stake, "offset": offset,
+                                                                        "limit": LIST_PAGE, "order": "block_height.asc"})
+            else:
+                page = self.store.get_raw(self.source, "address_txs", {"offset": offset, "limit": LIST_PAGE,
+                                                                        "order": "block_height.asc",
+                                                                        "_addresses": [stake]})
             if page is None:
                 return best
             for t in page:
@@ -161,6 +187,8 @@ def _is_script(io: dict[str, Any]) -> str | None:
 
 
 def _owned(io: dict[str, Any], stake: str) -> bool:
+    if io["payment_addr"]["bech32"] == stake:  # wallet listed by its own (e.g. script lock) address
+        return True
     pa = parse_address(io["payment_addr"]["bech32"])
     return bool(pa and pa.is_key_payment and io.get("stake_addr") == stake)
 
@@ -198,7 +226,7 @@ class CardanoFetcher:
         for t in txs.values():
             if any(_owned(i, stake) for i in t["inputs"]):
                 for o in t["outputs"]:
-                    sh = _is_script(o)
+                    sh = _is_script(o) if not _owned(o, stake) else None
                     if sh and (o.get("datum_hash") or o.get("inline_datum")):
                         created[f"{o['tx_hash']}#{o['tx_index']}"] = sh
         spent = {f"{i['tx_hash']}#{i['tx_index']}" for t in txs.values() for i in t["inputs"]}
@@ -238,7 +266,7 @@ class CardanoFetcher:
         return found
 
     def fetch_wallet(self, stake: str) -> CardanoRawBundle:
-        hashes = [r["tx_hash"] for r in self.koios.account_txs(stake)]
+        hashes = [r["tx_hash"] for r in self.koios.wallet_txs(stake)]
         txs = self.koios.tx_info(hashes)
         n_hist = len(txs)
         txs.update(self.chase_order_chains(stake, txs))
