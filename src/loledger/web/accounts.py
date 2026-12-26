@@ -32,8 +32,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from ..config import (GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_inactive, load_paused,
-                      load_sync_times, save_paused)
+from ..config import (GIFT_LABEL, INACTIVE, ConfigError, Settings, display_address, is_byron_address, is_inactive,
+                      load_paused, load_sync_times, save_paused)
 from ..decode.exchanges import norm_symbol as xnorm
 
 ADDRESSES = "addresses.csv"
@@ -122,7 +122,8 @@ def chain_choices(settings: Settings) -> list[str]:
     return sorted(n for n, c in settings.chains.items() if c.kind != "exchange")
 
 
-def validate(settings: Settings, chain: str, address: str, existing: list[Wallet]) -> tuple[str, str]:
+def validate(settings: Settings, chain: str, address: str, existing: list[Wallet],
+             label: str = "") -> tuple[str, str]:
     """(chain name to write, normalized address); raises ValueError with a readable message."""
     address, chain = address.strip(), chain.strip()
     if not address or not chain:
@@ -138,7 +139,12 @@ def validate(settings: Settings, chain: str, address: str, existing: list[Wallet
         if c.kind == "evm" and not (address.startswith("0x") and len(address) == 42):
             raise ValueError(f"{chain} addresses start with 0x and are 42 characters long.")
         if c.kind == "cardano" and not address.startswith(("addr1", "stake1")):
-            raise ValueError("Cardano wallets are mainnet addr1… or stake1… addresses.")
+            if not is_byron_address(address):
+                raise ValueError("Cardano wallets are mainnet addr1… or stake1… addresses "
+                                 "(or Byron Ae2…/DdzFF… for a gift recipient).")
+            if not GIFT_LABEL.search(label):
+                raise ValueError("A Byron (Ae2…/DdzFF…) address can be added only as a gift recipient "
+                                 "(put “Gift” in its label): its history can't be fetched without a stake key.")
         if c.kind == "exchange":
             raise ValueError(f"{chain} is an exchange: add its export under exports/ or its API key in .env instead.")
     norm = address.lower() if c is not None and c.kind == "evm" else address

@@ -149,3 +149,23 @@ def test_proposer_rewards_become_native_legs() -> None:
     [m] = moves
     assert (m.tx_hash, m.amount, m.source) == ("block:22046835", Decimal("0.007097127746075986"), "proposer")
     assert txs["block:22046835"].function_name == "proposer_reward"
+
+
+BYRON = "Ae2tdPwUPEZ4YjgvykNpoFeYUxoyhNj2kg8KfKWN2FizsSpLUPv68MpTVDo"
+
+
+def test_byron_address_only_as_gift(tmp_path: Path) -> None:
+    from loledger.config import is_byron_address
+    assert is_byron_address(BYRON)
+    assert not is_byron_address(BYRON[:-1] + "p")  # checksum fails
+    assert not is_byron_address("Ae2abc")
+    p = tmp_path / "a.csv"
+    p.write_text(f"address,chain,label\n{BYRON},Cardano,Aunt Gift\n")
+    [w] = load_wallets(p, load_settings())
+    assert w.gift and w.address == BYRON
+    p.write_text(f"address,chain,label\n{BYRON},Cardano,Mine\n")
+    with pytest.raises(ConfigError, match="Gift recipient"):
+        load_wallets(p, load_settings())
+    p.write_text(f"address,chain,label\n{BYRON[:-1]}p,Cardano,Aunt Gift\n")
+    with pytest.raises(ConfigError, match="not a mainnet Cardano address"):
+        load_wallets(p, load_settings())

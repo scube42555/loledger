@@ -74,6 +74,8 @@ class RuleContext:
     unknown_contracts: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     # per wallet: addresses it has genuinely sent to (chronological, lookalikes excluded)
     recipients: dict[str, set[str]] = field(default_factory=dict)
+    # per wallet: assets it has received so far (up to and including the tx being classified)
+    held: dict[str, set[str]] = field(default_factory=dict)
 
     def trusted(self, wallet: str) -> set[str]:
         return self.wallets | self.recipients.get(wallet, set())
@@ -172,6 +174,12 @@ def spam_reason(m: Movement, tx: TxContext, ctx: RuleContext) -> tuple[str, str]
                 return "spam_link_token", f"symbol contains a link/lure: {m.symbol!r}"
             if norm_symbol(m.symbol) in reg.canonical_symbols:
                 return "spam_fake_token", f"symbol {m.symbol!r} imitates a canonical token at a different address"
+    if (m.amount < 0 and m.asset_kind == AssetKind.ERC20 and m.asset_id not in reg.tokens
+            and m.asset_id not in ctx.held.get(m.wallet, set())):
+        # a real token can leave without the wallet sending the tx (transferFrom after an approval: DEX fills,
+        # Permit2), but only one it holds. Fake tokens just emit a Transfer event naming the wallet as sender.
+        return "spam_address_poisoning", (f"fake send: {m.symbol} 'left' the wallet in a tx it did not send, but the "
+                                          "wallet never held this token, so nothing actually left it")
     c = reg.contract(tx.tx_to)
     if c and c.kind == "spam_distributor":
         return "spam_airdrop", f"sent by known spam distributor {c.name}"
@@ -679,7 +687,9 @@ def classify_wallet(wallet: str, moves: list[Movement], txs: dict[str, TxContext
     order = sorted(groups, key=lambda h: (txs[h].timestamp, txs[h].block, h))
     ctx.recipients[wallet] = trusted_recipients(wallet, order, groups, txs, ctx.wallets)
     rows: list[Classified] = []
+    held = ctx.held.setdefault(wallet, set())
     for h in order:
+        held.update(m.asset_id for m in groups[h] if m.amount > 0)
         rows.extend(classify_group(wallet, txs[h], groups[h], ctx))
     link_escrow_orders(rows)
     return rows

@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from importlib import resources
@@ -268,10 +269,13 @@ def load_wallets(path: Path, settings: Settings, chain_override: str | None = No
                 addr = addr.lower()
             elif chain.kind == "injective" and addr.startswith("0x") and len(addr) == 42:
                 addr = evm_to_bech32(addr, "inj")  # same key: Injective accounts are Ethereum-style (eth_secp256k1)
-            elif chain.kind == "cardano":
-                if not addr.startswith(("addr1", "stake1")):
-                    raise ConfigError(f"{addr!r} is not a mainnet Cardano addr1/stake1 address")
             label = (row.get(cols["label"], "") if "label" in cols else "").strip()
+            if chain.kind == "cardano" and not addr.startswith(("addr1", "stake1")):
+                if not is_byron_address(addr):
+                    raise ConfigError(f"{addr!r} is not a mainnet Cardano address (addr1…, stake1…, or Byron Ae2…/DdzFF…)")
+                if not GIFT_LABEL.search(label):
+                    raise ConfigError(f"{addr!r} is a Byron address: it can be listed only as a Gift recipient "
+                                      "(loledger reads Cardano wallets by stake key, which Byron addresses don't have)")
             if (chain.name, addr) in seen:
                 continue
             seen.add((chain.name, addr))
@@ -281,6 +285,40 @@ def load_wallets(path: Path, settings: Settings, chain_override: str | None = No
     for name, n in unsupported.items():
         log.warning("skipping %d row(s) for chain %r: no adapter (supported: %s)", n, name, ", ".join(settings.chains))
     return wallets
+
+
+_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _cbor_head(b: bytes, i: int) -> tuple[int, int, int]:
+    """(major type, argument, next index) of the CBOR item head at b[i]."""
+    major, info = b[i] >> 5, b[i] & 0x1F
+    if info < 24:
+        return major, info, i + 1
+    n = {24: 1, 25: 2, 26: 4, 27: 8}.get(info)
+    if n is None or i + 1 + n > len(b):
+        raise ValueError("bad CBOR head")
+    return major, int.from_bytes(b[i + 1:i + 1 + n], "big"), i + 1 + n
+
+
+def is_byron_address(addr: str) -> bool:
+    """A mainnet Cardano Byron address (Icarus Ae2…, Daedalus DdzFF…): base58 CBOR [#24(payload), crc32(payload)]."""
+    if not addr.startswith(("Ae2", "DdzFF")) or any(c not in _BASE58 for c in addr):
+        return False
+    n = 0
+    for c in addr:
+        n = n * 58 + _BASE58.index(c)
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    try:
+        major, count, i = _cbor_head(b, 0)
+        tag_major, tag, i = _cbor_head(b, i)
+        str_major, size, i = _cbor_head(b, i)
+        payload = b[i:i + size]
+        crc_major, crc, end = _cbor_head(b, i + size)
+    except (ValueError, IndexError):
+        return False
+    return ((major, count, tag_major, tag, str_major, crc_major) == (4, 2, 6, 24, 2, 0) and len(payload) == size
+            and end == len(b) and zlib.crc32(payload) == crc)
 
 
 _BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"

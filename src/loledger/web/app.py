@@ -394,7 +394,8 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         f = {k: request.form.get(k, "").strip() for k in ("chain", "chain_other", "address", "label")}
         chain = f["chain_other"] if f["chain"] == "__other" else f["chain"]
         try:
-            chain, address = acc.validate(data.settings, chain, f["address"], acc.read_wallets(root, data.settings))
+            chain, address = acc.validate(data.settings, chain, f["address"], acc.read_wallets(root, data.settings),
+                                         f["label"])
         except ValueError as e:
             return accounts(error=str(e), form=f), 400
         acc.append_wallet(root, chain, address, f["label"])

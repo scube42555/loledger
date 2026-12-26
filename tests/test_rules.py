@@ -338,3 +338,16 @@ def test_native_coin_sent_with_a_bridged_token_is_a_fee_when_none_arrives() -> N
     got_eth = Classified(mv("0xdest", NATIVE_ASSET, "0.0007", "0xinbox", kind=AssetKind.NATIVE), tx("0xdest"),
                          Cls.OTHER, "bridge_in", "", 0.88, "")
     assert mark_bridge_fees([link, eth, got, got_eth]) == 0
+
+
+def test_fake_send_of_a_token_never_held_is_poisoning() -> None:
+    fake_tok, real_tok, thief = "0x" + "8e" * 20, "0x" + "7a" * 20, "0x09cfee647fa339133380191c8db6b44f24500c9d"
+    dest = "0xb78a9c6a8ed96eaaa727263b6e2ffea6f70bc3df"  # only 3 + 2 like a real recipient: no lookalike match
+    rows = run([mv("0x40", fake_tok, "-10000", dest, sym="UTDC", ts=10),
+                mv("0x41", real_tok, "50", EOA, sym="ABC", ts=20),
+                mv("0x42", real_tok, "-50", EOA, sym="ABC", ts=30)],
+               [tx("0x40", frm=thief, to="0x" + "b7" * 20, ts=10), tx("0x41", frm=EOA, to=real_tok, ts=20),
+                tx("0x42", frm=KEEPER, to=real_tok, ts=30)])  # pulled by an approved spender: real
+    by = {r.tx.tx_hash: r for r in rows}
+    assert by["0x40"].subtype == "spam_address_poisoning" and "never held" in by["0x40"].reason
+    assert "spam" not in by["0x42"].subtype

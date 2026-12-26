@@ -94,6 +94,8 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
      counterparty, and fee, deposit, reward and mint legs are added so every tx reconciles exactly.
 3. **Rules** (`rules.py`): deterministic, confidence 1.0, applied in order: failed → spam → wrap → yield → LP
    → swap / signed-order fill → escrow order → transfer, bridge, airdrop or claim.
+   Spam includes a fake send: an unregistered ERC-20 the wallet never received (`RuleContext.held`) leaving it in a tx
+   it didn't send (a real token can be pulled by an approved spender, but only one the wallet holds).
    Cross-wallet passes after them (`cli.cmd_run`): `link_same_tx_internal` (an amount sent that lands in another
    listed wallet in the same tx), `link_own_sponsor` (an own wallet really loses a coin to another own wallet that
    booked it from someone else, e.g. the min-ADA a sponsor wallet put into a Cardano airdrop claim; a coin the
@@ -126,6 +128,8 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
 6. **Overrides** (`overrides.py`): user-confirmed facts from `overrides.yaml`, plus gift rules (an
    addresses.csv label containing "Gift" marks a recipient: never fetched, and sends to it are gifts, including an
    exchange withdrawal whose reported destination (`tx.meta["address"]`) is the recipient; its fee row stays a fee).
+   A Cardano Byron address (Ae2…/DdzFF…, checksum-validated by `config.is_byron_address`) may be listed only as a gift
+   recipient: it has no stake key to fetch by.
 7. **Match** (`match.py`): heuristic pairing of what's still unlinked, always confidence < 1.0, greedy and
    one-to-one. Tuned under `matching:` in `settings.yaml`.
 8. **Outputs** (`report.py`, `positions.py`): `classified.csv`, `classified_positions.csv` and

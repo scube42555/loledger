@@ -29,6 +29,9 @@ def test_read_wallets_canonical_chain_gift_and_unsupported(tmp_path: Path) -> No
     assert ws[0].key == "Ethereum|0xabc0000000000000000000000000000000000001"
 
 
+BYRON = "Ae2tdPwUPEZ4YjgvykNpoFeYUxoyhNj2kg8KfKWN2FizsSpLUPv68MpTVDo"
+
+
 def test_validate_rejects_bad_duplicate_and_exchange(tmp_path: Path) -> None:
     root = _csv(tmp_path, "0xAbC0000000000000000000000000000000000001,Ethereum,Main\n")
     ws = acc.read_wallets(root, S)
@@ -40,6 +43,9 @@ def test_validate_rejects_bad_duplicate_and_exchange(tmp_path: Path) -> None:
         acc.validate(S, "Gemini", "whatever", ws)
     with pytest.raises(ValueError, match="addr1"):
         acc.validate(S, "Cardano", "Ae2abc", ws)
+    with pytest.raises(ValueError, match="gift recipient"):
+        acc.validate(S, "Cardano", BYRON, ws)
+    assert acc.validate(S, "Cardano", BYRON, ws, "Aunt Gift") == ("Cardano", BYRON)
     with pytest.raises(ValueError, match="commas"):
         acc.validate(S, "Osmosis", "osmo1,x", ws)
     assert acc.validate(S, "base", "0xAbC0000000000000000000000000000000000001", ws) == (
