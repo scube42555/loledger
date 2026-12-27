@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from markupsafe import Markup, escape
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, url_for
@@ -23,6 +23,7 @@ from ..config import GIFT_LABEL, display_address, norm_address
 from ..taxforms import EXPORTS, box_summary
 from . import accounts as acc
 from . import nfts as nft
+from . import spend
 from . import transactions as txn
 from ..costbasis import PARKED
 from .data import CATEGORIES, AppData, account_label, account_ref
@@ -635,6 +636,50 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                                notice=request.args.get("notice", ""),
                                here=url_for("transactions") + "?" + urlencode([(k, v) for k, v in request.args.items(multi=True)
                                                                                if k != "notice"]))
+
+    @app.get("/spending")
+    def spending() -> str:
+        ctx = spend.build(root, request.args)
+
+        def qs(**over: Any) -> str:
+            """This page's query string with some keys replaced (None drops one)."""
+            keep = {k: v for k, v in request.args.items() if v and k not in over}
+            return urlencode({**keep, **{k: v for k, v in over.items() if v is not None}})
+
+        return render_template("spending.html", qs=qs, **ctx)
+
+    def _spending_back(anchor: str = "list") -> str:
+        back = request.form.get("back", "")
+        return (back if back.startswith("/spending") else url_for("spending")).split("#")[0] + "#" + anchor
+
+    @app.post("/spending/cash")
+    def spending_cash() -> Any:
+        """Log a cash expense, then back to the same view."""
+        f = request.form
+        try:
+            spend.add_cash(root, f.get("date", ""), f.get("amount", ""), f.get("category", ""), f.get("note", ""),
+                           received=f.get("direction") == "received")
+        except ValueError as e:
+            back = _spending_back("cash").split("#")[0]
+            sep = "&" if "?" in back else "?"
+            return redirect(f"{back}{sep}{urlencode({'cash_error': str(e)})}#cash")
+        return redirect(_spending_back("cash"))
+
+    @app.post("/spending/cash/delete")
+    def spending_cash_delete() -> Any:
+        spend.delete_cash(root, request.form.get("id", ""))
+        return redirect(_spending_back())
+
+    @app.post("/spending/note")
+    def spending_note() -> Any:
+        """Save the comment on one bank / card line, then back to the same view (and row)."""
+        key = request.form.get("key", "")
+        if key:
+            spend.save_note(root, key, request.form.get("note", ""), request.form.get("line", ""))
+        back = request.form.get("back", "")
+        if not back.startswith("/spending"):  # same-site only
+            back = url_for("spending")
+        return redirect(back.split("#")[0] + "#n-" + quote(key, safe=""))
 
     @app.get("/transactions.csv")
     def transactions_csv() -> Response:

@@ -1,0 +1,21 @@
+# Copy to spending.yaml (gitignored) to correct the Spending page's categories.
+# merchants: text that appears in a statement line -> category. Plain text matches anywhere, ignoring case and
+# spaces ("SHOP *X" also matches "SHOP*X");
+# wrap a pattern in /slashes/ for a regular expression. Checked before the built-in rules, first match wins.
+# Any category name works (a new name becomes a new category). Special ones: Transfer (between your own
+# accounts, not spending), Investing (to/from a brokerage or exchange), and any name starting with "Income"
+# (e.g. "Income: Side job").
+merchants:
+  "first national mortgage": Housing   # e.g. a mortgage that moved to a new servicer
+  "/county treasurer|tax collector/": Taxes
+  "corner hardware": Shopping
+  "examplevpn": {category: Subscriptions & software, label: VPN}   # a label shows beside the line; totals stay in the category
+  "zelle payment to jane doe": Transfer   # a Zelle to your own account elsewhere
+
+# checks: a check shows only "Check #123" on the statement. One whose amount falls in a range (a bill paid by
+# check that changes a little each year) gets this category, and the label is shown beside it. Add match: to use
+# this for other lines (match: text that must appear in the line instead of "check #").
+checks:
+  - between: [65, 90]
+    category: Services
+    label: Garbage pickup

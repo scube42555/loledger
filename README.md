@@ -64,6 +64,9 @@ Your own data stays out of git (see `.gitignore`). Start from the samples:
 | `manual.yaml` | `manual.example.yaml` | events on chains whose history can't be fetched |
 | `tax_profile.yaml` | `tax_profile.example.yaml` | name, filing status, 1099-DA brokers, loss carryovers (an `ssn:` is optional: the PDFs leave it fillable) |
 | `exchange_deposits.yaml` | `exchange_deposits.example.yaml` | your own deposit addresses at exchanges |
+| `spending.yaml` | `spending.example.yaml` | your categories for bank and card lines on the Spending page |
+| `spending_notes.yaml` | (written by the Spending page) | your comments on bank and card lines |
+| `spending_cash.yaml` | (written by the Spending page) | cash you spent or received |
 | `.env` | `.env.example` | API keys |
 
 Exchange exports (`exports/`), the database (`data/`), imported 1099-DAs and all generated reports are git-ignored too.
@@ -177,7 +180,7 @@ loledger tax --year 2025             # every export for the year -> tax/ (with a
 loledger serve                       # http://127.0.0.1:8765/ (local only)
 ```
 
-The web app has four pages:
+The web app has five pages:
 - **Portfolio:** holdings at live prices, cost basis and unrealized gain, per asset and per account, and the NFTs
   you hold (e.g. POAPs), with their artwork. Spam NFTs are counted but never loaded. The value chart zooms to 1D, 1W, 1M,
   6M, 1Y, all time or a custom range, and ◀ ▶ (or the arrow keys) step to the previous / next range of the same length (prices are kept in `data/price_history.sqlite`: daily for good, hourly for
@@ -203,6 +206,17 @@ The web app has four pages:
   only recognised before the exchange has it when its deposit address is in `exchange_deposits.yaml`.
 - **Transactions:** every transaction, filterable by account, chain, asset, type, date range, USD value and
   free text, with each leg's classification on click and a CSV download of the filtered set.
+- **Spending:** monthly spending by category from your bank and credit card statements, with income, money to and
+  from brokerages and exchanges, and every line (filter by type, category, month, account or merchant). Put Bank of
+  America eStatement PDFs in `exports/banks/bofa/<account name> - <last 4>/` (any subfolders, e.g. by year) and
+  American Express statement PDFs or activity CSV downloads in `exports/banks/amex/`. Each PDF is checked against its
+  own balances. Transfers between your accounts and payments to an imported card aren't spending (the card's
+  purchases are). Categories come from Amex's own, then built-in merchant rules; correct them in `spending.yaml`
+  (by merchant, or a check by its amount range, e.g. a bill paid by check; either can add a label shown beside the line). ✎ next to a line adds a comment
+  (kept in `spending_notes.yaml`, searchable).
+  Cash you spend (a tip, a meal) or receive (a gift) is added on the same page and kept in `spending_cash.yaml`: an
+  expense moves its amount out of Cash (your ATM withdrawals) into its category, so nothing counts twice.
+  Statements are read once and kept in `data/bank_statements.json`.
 - **Tax reports:** opens the last year you viewed, or the most recent one. ←/→ (buttons or arrow keys)
   switch years. Each year shows its summary, the Form 8949 summary totals, the downloads (IRS PDFs,
   TaxAct/TurboTax files, summary totals, CSV reports), and its Form 1099-DA section, where you add the

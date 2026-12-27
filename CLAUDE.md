@@ -266,7 +266,22 @@ After classification:
     The Unpaired filter (`unpaired=out|in|any`, sort `unpaired` = largest unpaired part) lists transfers with no other
     side: `Result.unpaired` per leg (row, tx): sends whose lots stayed in transit to the end (-1), receipts booked as
     unknown_source (+1). An exchange withdrawal's counterparty shows its `withdrawal_address` when the export has one.
-  - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
+  - **Spending:** `/spending`, backed by `web/spend.py`. `banking.py` reads `exports/banks/`: BofA eStatement PDFs (folder
+    per account, `bofa_account_name`), Amex statement PDFs and activity CSVs (`AMEX`). Text via pypdf layout mode, else
+    poppler `pdftotext -layout` (mid-2024 Amex PDFs give pypdf no text). Every PDF must reconcile (opening + lines =
+    closing; `Statement.problem` otherwise, shown on the page). Reads are cached per file in `data/bank_statements.json`
+    (bump `PARSER` when a parser changes). A download line dated inside a statement's period is dropped (the statement
+    has it); identical lines in one statement stay separate. `spending.py` gives each line a kind (spending / income /
+    transfer / investing) and category: `spending.yaml` rules, then transfer rules (paying an imported card = transfer),
+    then the Amex category (carried to 2024 PDF lines of the same merchant), then `BUILTIN` keyword rules.
+    A `merchants:` value may be `{category, label}`; spending.yaml `checks:` (`AmountRule`) matches a check (or `match:` text) by amount range, with a label (a payee a
+    check doesn't name). Comments per line (`BankTxn.key`) are in `spending_notes.yaml` (moved from the old `data/spending_notes.json` on first save) (`spend.save_note`, POST
+    `/spending/note`); search covers them. A spending.yaml that can't be read shows a notice, never an error page.
+    Cash logged on the page goes in `spending_cash.yaml` (`CashEntry`, `spend.add_cash`): a cash expense is spending in its
+    category plus an `offset` Item taking the same amount off Cash (ATM withdrawals, already spending), so totals don't
+    change; cash received (`received: true`) is income plus an offset adding to Cash. Offsets count but aren't listed. Chart colours
+    follow the category's all-time rank (`--s1`..`--s8` in app.css; slot 8 = Other).
+- **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
     on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
     within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the
     box number, "490.961a-"; two forms printed side by side are cut into columns at the widest gap between their

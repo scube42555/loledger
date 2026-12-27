@@ -29,5 +29,8 @@ overrides.yaml
 manual.yaml
 exchange_deposits.yaml
 sync.yaml
+spending.yaml
+spending_notes.yaml
+spending_cash.yaml
 
 node_modules/

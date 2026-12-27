@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Spending{% endblock %}
+{% block body %}
+{% macro link() %}{{ url_for('spending') }}?{{ qs(**kwargs) }}{% endmacro %}
+<div class="head-row">
+  <h1>Spending</h1>
+  <div class="zoom">
+    {% for k, lab in periods %}
+    <a class="btn small {{ 'primary' if f.period == k }}" href="{{ url_for('spending') }}?period={{ k }}">{{ lab }}</a>{% endfor %}
+  </div>
+</div>
+
+{% if empty %}
+<div class="card">No statements found. Put bank statement PDFs in <code>exports/banks/bofa/&lt;account name - last 4&gt;/</code>
+  and American Express statement PDFs or activity CSVs in <code>exports/banks/amex/</code>.</div>
+{% else %}
+{% if rules_error %}<div class="notice">Your categories weren't applied: {{ rules_error }}. Tip: put a /regex/ in single quotes.</div>{% endif %}
+{% for s in problems %}<div class="notice">{{ s.path.name }} ({{ s.account }}) doesn't add up: {{ s.problem }}. Its lines are included; check them.</div>{% endfor %}
+
+<section class="card">
+  <div class="kpis">
+    <div title="Complete months only (this month so far is left out of the average)"><div class="kpi">{{ avg_spent|money(cents=False) }}</div>
+      <div class="muted small">Avg monthly spending{% if n_complete %} · {{ n_complete }} complete month{{ 's' if n_complete != 1 }}{% endif %}</div></div>
+    <div><div class="kpi">{{ total_spent|money(cents=False) }}</div><div class="muted small">Spent</div></div>
+    <div><div class="kpi">{{ total_income|money(cents=False) }}</div><div class="muted small">Income</div></div>
+    <div><div class="kpi {{ 'pos' if total_income >= total_spent else 'neg' }}">{{ (total_income - total_spent)|money(signed=True, cents=False) }}</div>
+      <div class="muted small">Income − spending</div></div>
+    <div title="Sent to brokerages and crypto exchanges, less what came back from them (or the other way round)"><div class="kpi">{{ total_invested|abs|money(cents=False) }}</div>
+      <div class="muted small">{{ 'Net sent to investments' if total_invested >= 0 else 'Net taken out of investments' }}</div></div>
+  </div>
+  <div class="chart tall"><canvas id="bars" aria-label="Spending by month and category"></canvas></div>
+  <div class="muted small">Spending by month, stacked by category (the seven largest overall, the rest as Other); hover a bar for
+    its amounts, click a segment for its lines (Other lists everything outside the top 7), or the bar for the whole month. Card payments and transfers between your accounts aren't spending: the purchases are counted on the card.
+    Money to brokerages and exchanges is investing, not spending.</div>
+</section>
+
+<div class="grid-2 tight">
+  <section class="card">
+    <h3>By category</h3>
+    <table class="t compact">
+      <thead><tr><th>Category</th><th class="r">Total</th><th class="r">Per month</th><th class="r">Share</th></tr></thead>
+      <tbody>
+      {% for c in categories %}
+        <tr class="{{ 'hl' if f.category == c.name }}"><td><a href="{{ link(category=c.name, kind='spending') }}#list">{{ c.name }}</a></td>
+          <td class="r">{{ c.total|money(cents=False) }}</td><td class="r">{{ c.avg|money(cents=False) }}</td>
+          <td class="r muted">{{ '%.0f'|format(c.share) }}%</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if uncategorized %}<div class="muted small">{{ uncategorized }} line{{ 's' if uncategorized != 1 }} matched no rule
+      (<a href="{{ link(category='Uncategorized', kind='spending') }}#list">see them</a>). Give a merchant a category in
+      <code>spending.yaml</code>{{ '' if has_rules else ' (copy spending.example.yaml)' }}.</div>{% endif %}
+  </section>
+  <section class="card">
+    <h3>By month</h3>
+    <table class="t compact">
+      <thead><tr><th>Month</th><th class="r">Spent</th><th class="r">Income</th><th class="r">Net</th><th class="r" title="+ sent to brokerages and exchanges, − taken out of them (net for the month)">Investments</th></tr></thead>
+      <tbody>
+      {% for r in rows|reverse %}
+        <tr class="{{ 'hl' if f.month == r.month }}"><td><a href="{{ link(month=r.month) }}#list">{{ r.month }}</a>{% if r.partial %} <span class="muted small">so far</span>{% endif %}</td>
+          <td class="r">{{ r.spent|money(cents=False) }}</td><td class="r">{{ r.income|money(cents=False) }}</td>
+          <td class="r {{ 'pos' if r.net >= 0 else 'neg' }}">{{ r.net|money(signed=True, cents=False) }}</td>
+          <td class="r muted">{{ r.invested|money(signed=True, cents=False) if r.invested else '' }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+<section class="card" id="cash">
+  <h3>Add cash spent or received</h3>
+  {% if request.args.get('cash_error') %}<div class="notice">{{ request.args.get('cash_error') }}</div>{% endif %}
+  <form class="filters" method="post" action="{{ url_for('spending_cash') }}">
+    <input type="hidden" name="back" value="{{ request.full_path }}">
+    <label>Type <select class="input" name="direction" onchange="const c = this.form.category;
+        c.placeholder = this.value === 'received' ? 'Income: Gifts' : 'Dining'; c.required = this.value !== 'received';">
+      <option value="spent">Spent</option><option value="received">Received (e.g. a gift)</option></select></label>
+    <label>Date <input class="input" type="date" name="date" value="{{ today }}" required></label>
+    <label>Amount <input class="input" name="amount" inputmode="decimal" placeholder="20.00" size="8" required></label>
+    <label>Category <input class="input" name="category" list="cash-cats" placeholder="Dining" size="18" required></label>
+    <datalist id="cash-cats">{% for c in spend_categories %}<option value="{{ c }}">{% endfor %}<option value="Income: Gifts"></datalist>
+    <label>Note <input class="input" name="note" placeholder="tip at …" size="24" maxlength="200"></label>
+    <div class="actions"><button class="btn primary">Add</button></div>
+  </form>
+  <div class="muted small">Your ATM withdrawals already count as spending under Cash. A cash expense moves its amount from
+    Cash to the category you pick, so nothing counts twice; what stays under Cash is cash you haven't logged.
+    Cash you receive (a gift) is income (Income: Gifts unless you type another) and adds to Cash until you log what it bought.
+    Saved in <code>spending_cash.yaml</code>{% if n_cash %} ({{ n_cash }} so far; <a href="{{ link(account='Cash', kind='all') }}#list">show them</a>){% endif %}.</div>
+</section>
+
+<section class="card" id="list">
+  <form class="filters" method="get" action="{{ url_for('spending') }}#list">
+    <input type="hidden" name="period" value="{{ f.period }}">
+    <label>Type <select class="input" name="kind">
+      {% for k, lab in [('spending', 'Spending'), ('income', 'Income'), ('transfer', 'Transfers between your accounts'), ('investing', 'Investing'), ('all', 'Everything')] %}
+      <option value="{{ k }}" {{ 'selected' if f.kind == k }}>{{ lab }}</option>{% endfor %}</select></label>
+    <label>Category <select class="input" name="category"><option value="">All</option>
+      {% if other_names %}<option value="{{ other_value }}" {{ 'selected' if f.category == other_value }} title="{{ other_names|join(', ') }}">Other (the chart's grey: outside the top 7)</option>{% endif %}
+      {% for c in all_categories %}<option {{ 'selected' if f.category == c }}>{{ c }}</option>{% endfor %}</select></label>
+    <label>Month <select class="input" name="month"><option value="">All</option>
+      {% for m in months|reverse %}<option {{ 'selected' if f.month == m }}>{{ m }}</option>{% endfor %}</select></label>
+    <label>Account <select class="input" name="account"><option value="">All</option>
+      {% for a in accounts %}<option {{ 'selected' if f.account == a }}>{{ a }}</option>{% endfor %}</select></label>
+    <label>Search <input class="input" name="q" value="{{ f.q }}" placeholder="merchant or comment" size="16"></label>
+    <div class="actions"><a class="btn ghost" href="{{ url_for('spending') }}?period={{ f.period }}#list">Clear</a><button class="btn primary">Show</button></div>
+  </form>
+  <p class="muted small">{{ '{:,}'.format(n_items) }} line{{ 's' if n_items != 1 }} · {{ items_total|money(signed=True) }}{% if n_items > items|length %} · newest {{ items|length }} shown{% endif %}</p>
+  <table class="t compact">
+    <thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Category</th><th class="r">Amount</th></tr></thead>
+    <tbody>
+    {% for it in items %}
+      {% set note = notes.get(it.txn.key, '') %}
+      <tr id="n-{{ it.txn.key }}"><td>{{ it.txn.date.isoformat() }}</td><td class="small">{{ it.txn.account }}</td>
+        <td>{{ it.txn.description }}{% if it.label %} <span class="chip small">{{ it.label }}</span>{% endif %}
+          {% if note %}<div class="muted small note-text">💬 {{ note }}</div>{% endif %}
+          <details class="note-edit"><summary class="muted small" title="{{ 'Edit' if note else 'Add a' }} comment">{{ '✎ edit' if note else '✎ comment' }}</summary>
+            <form method="post" action="{{ url_for('spending_note') }}">
+              <input type="hidden" name="key" value="{{ it.txn.key }}"><input type="hidden" name="line" value="{{ line_text(it) }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+              <input class="input small" name="note" value="{{ note }}" maxlength="500" size="36" placeholder="Comment (empty removes it)">
+              <button class="btn small primary">Save</button></form></details></td>
+        <td title="{{ it.rule }}">{{ it.category }}</td>
+        <td class="r {{ 'pos' if it.txn.amount > 0 else '' }}">{{ it.txn.amount|money(signed=True) }}
+          {% if it.txn.ref.startswith('cash:') %}<form method="post" action="{{ url_for('spending_cash_delete') }}" class="inline"
+            onsubmit="return confirm('Remove this cash expense?')"><input type="hidden" name="id" value="{{ it.txn.ref[5:] }}">
+            <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn small ghost" title="Remove this cash expense">🗑</button></form>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h3>Statements</h3>
+  <table class="t compact">
+    <thead><tr><th>Account</th><th class="r">Statements</th><th class="r">Lines</th><th>From</th><th>To</th><th></th></tr></thead>
+    <tbody>
+    {% for c in coverage %}
+      <tr><td>{{ c.account }}</td><td class="r">{{ c.statements or 'download' }}</td><td class="r">{{ c.lines }}</td>
+        <td>{{ c.first.isoformat() if c.first else '—' }}</td><td>{{ c.last.isoformat() if c.last else '—' }}</td>
+        <td class="small">{% if c.problems %}<span class="neg">{{ c.problems|length }} don't add up</span>{% elif c.statements %}<span class="muted">every statement adds up to its balances</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="muted small">Read from <code>exports/banks/</code>: Bank of America eStatement PDFs (a folder per account), American
+    Express statement PDFs and activity CSV downloads (a download line inside a statement's period is already in that statement).</div>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if not empty %}
+<script>
+(() => {
+  const months = {{ months|tojson }}, series = {{ series|tojson }};
+  const fmt = v => '$' + Math.round(v).toLocaleString();
+  new Chart(document.getElementById('bars'), {
+    type: 'bar',
+    data: {labels: months, datasets: series.map(s => ({label: s.label, data: s.data, backgroundColor: css('--s' + s.slot),
+      borderColor: css('--card'), borderWidth: {top: 2, bottom: 0, left: 0, right: 0}, borderSkipped: false,
+      borderRadius: 0, maxBarThickness: 36}))},
+    options: {responsive: true, maintainAspectRatio: false,
+      interaction: {mode: 'index', intersect: false},
+      onClick: (e, els, chart) => {
+        if (!els.length) return;
+        // the segment under the pointer: that category (Other = everything outside the top 7); else the whole month
+        const hit = chart.getElementsAtEventForMode(e, 'nearest', {intersect: true}, false)[0];
+        const q = new URLSearchParams({period: '{{ f.period }}', month: months[els[0].index], kind: 'spending'});
+        if (hit) { const lab = series[hit.datasetIndex].label; q.set('category', lab === 'Other' ? '{{ other_value }}' : lab); }
+        location.href = '{{ url_for('spending') }}?' + q + '#list';
+      },
+      onHover: (e, els, chart) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; },
+      plugins: {legend: {position: 'bottom', labels: {color: css('--muted'), boxWidth: 10, boxHeight: 10}},
+        tooltip: {itemSort: (a, b) => b.parsed.y - a.parsed.y, filter: c => c.parsed.y !== 0,
+          callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
+                      footer: cs => 'Total: ' + fmt(cs.reduce((t, c) => t + c.parsed.y, 0))}}},
+      scales: {x: {stacked: true, ticks: {color: css('--muted')}, grid: {display: false}},
+               y: {stacked: true, ticks: {color: css('--muted'), callback: v => '$' + Number(v).toLocaleString()}, grid: {color: css('--grid')}}}}});
+})();
+</script>
+{% endif %}
+{% endblock %}
