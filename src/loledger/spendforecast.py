@@ -13,6 +13,7 @@ Spending page, saved in `spending_recurring.yaml` (gitignored) by merchant key:
 every: month | quarter | year | none (not recurring: never forecast, counted in the typical spending).
 A known price change (an introductory rate ending) is `amount:` with `from:` (the first day it applies):
   radioco com: {every: month, amount: 9.99, from: 2027-02-01}
+Your own name for one (the statement's text can be cryptic) is `name:` on a merchant's entry.
 A subscription not on a statement yet (signed up today) is added by hand with its first charge date:
   streamco: {added: true, name: StreamCo, every: year, amount: 99, start: 2026-12-30}
 It is forecast from `start` until a spending line containing its name (`match:`, default the name; spaces and case
@@ -97,6 +98,27 @@ def load_marks(path: Path = RECURRING_FILE) -> dict[str, str]:
         if every in (*EVERY, "none"):
             out[str(k).strip().lower()] = every
     return out
+
+
+def load_names(path: Path = RECURRING_FILE) -> dict[str, str]:
+    """{merchant key: your name for it} (entries you added by hand carry their own name)."""
+    return {k.lower(): str(v["name"]) for k, v in _read_doc(path, strict=True).items()
+            if v.get("name") and not v.get("added")}
+
+
+def save_name(key: str, name: str, path: Path = RECURRING_FILE) -> None:
+    """Your name for a recurring charge; empty goes back to the one made from the statement."""
+    doc = _read_doc(path)
+    key = key.strip().lower()
+    if not key or (doc.get(key) or {}).get("added"):
+        return
+    entry = dict(doc.get(key) or {})
+    name = " ".join(name.split())[:60]
+    if name:
+        entry["name"] = name
+    else:
+        entry.pop("name", None)
+    _write_doc(doc, key, entry, path)
 
 
 def load_changes(path: Path = RECURRING_FILE) -> dict[str, tuple[date, Decimal]]:
@@ -325,7 +347,8 @@ def _loose_re(text: str) -> re.Pattern[str]:
 
 def find_recurring(items: list[Item], marks: dict[str, str], today: date,
                    changes: dict[str, tuple[date, Decimal]] | None = None,
-                   added: list[Added] | None = None) -> tuple[list[Recurring], set[str]]:
+                   added: list[Added] | None = None,
+                   names: dict[str, str] | None = None) -> tuple[list[Recurring], set[str]]:
     """Recurring charges (active and ended) and the merchant keys they cover (so the typical spending leaves them
     out). Only spending lines count; cash, unlabelled checks and offsets never repeat on their own. A subscription
     you added by hand counts until its first charge is on a statement, then that merchant takes its cadence."""
@@ -374,7 +397,7 @@ def find_recurring(items: list[Item], marks: dict[str, str], today: date,
             n += 1
             nxt = add_months(last_d, MONTHS_STEP[every] * n)
         latest = max(its, key=lambda it: it.txn.date)
-        out.append(Recurring(key=k, name=latest.label or display_name(k), description=latest.txn.description, category=latest.category, account=acct,
+        out.append(Recurring(key=k, name=(names or {}).get(k) or latest.label or display_name(k), description=latest.txn.description, category=latest.category, account=acct,
                              every=every, source="you" if mark else "detected", amount=_amount(ch, every), last=last_d,
                              next=nxt, charges=len(ch), ended=ended, items=its,
                              change=(changes or {}).get(k)))
@@ -471,8 +494,9 @@ def typical_spending(items: list[Item], covered: set[str], today: date) -> tuple
 
 
 def forecast(items: list[Item], marks: dict[str, str], today: date,
-             changes: dict[str, tuple[date, Decimal]] | None = None, added: list[Added] | None = None) -> Forecast:
-    recs, covered = find_recurring(items, marks, today, changes, added)
+             changes: dict[str, tuple[date, Decimal]] | None = None, added: list[Added] | None = None,
+             names: dict[str, str] | None = None) -> Forecast:
+    recs, covered = find_recurring(items, marks, today, changes, added, names)
     typical, n = typical_spending(items, covered, today)
     start = add_months(today.replace(day=1), 1)
     end = add_months(start, HORIZON)

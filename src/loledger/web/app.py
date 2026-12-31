@@ -694,6 +694,8 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
                 spend.add_subscription(root, f.get("name", ""), f.get("amount", ""), f.get("every", ""), f.get("start", ""))
             elif f.get("action") == "remove":
                 spend.remove_subscription(root, f.get("key", ""))
+            elif f.get("action") == "rename":
+                spend.set_name(root, f.get("key", ""), f.get("name", ""))
             elif "amount" in f:
                 spend.set_change(root, f.get("key", ""), f.get("amount", ""), f.get("from", ""))
             else:

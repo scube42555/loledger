@@ -130,9 +130,11 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
         marks = sf.load_marks(root / sf.RECURRING_FILE)
         changes = sf.load_changes(root / sf.RECURRING_FILE)
         added = sf.load_added(root / sf.RECURRING_FILE)
+        names = sf.load_names(root / sf.RECURRING_FILE)
     except ValueError as e:
-        marks, changes, added, rules_error = {}, {}, [], (rules_error + "; " if rules_error else "") + str(e)
-    fc = sf.forecast(items, marks, today, changes, added)
+        marks, changes, added, names = {}, {}, [], {}
+        rules_error = (rules_error + "; " if rules_error else "") + str(e)
+    fc = sf.forecast(items, marks, today, changes, added, names)
     repeating = {r.key: r for r in fc.recurring if not r.ended}
     notes = load_notes(root)
     f = Filters.parse(args)
@@ -188,7 +190,7 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
         "other_names": other,
         "spend_categories": sorted({it.category for it in items if it.kind == "spending" and it.category != sp.CASH}),
         "today": today.isoformat(), "n_cash": len(cash),
-        "fc": fc, "repeating": repeating, "marks": marks, "mkey": sf.merchant_key,
+        "fc": fc, "repeating": repeating, "rec_names": names, "marks": marks, "mkey": sf.merchant_key,
         "month_name": lambda m: date(int(m[:4]), int(m[5:7]), 1).strftime("%B %Y"), "every_label": sf.EVERY_LABEL,
         "fc_series": [{"label": "Typical other spending", "slot": 8, "data": [float(m.typical) for m in fc.months]},
                       {"label": "Monthly bills & subscriptions", "slot": 3, "data": [float(m.monthly) for m in fc.months]},
@@ -217,6 +219,10 @@ def remove_subscription(root: Path, key: str) -> None:
 def set_line(root: Path, key: str, category: str, label: str = "", line: str = "") -> None:
     """One line's category and label (empty category: back to the rules)."""
     sp.save_line(key, category, label, line, root / sp.LINES_FILE)
+
+
+def set_name(root: Path, key: str, name: str) -> None:
+    sf.save_name(key, name, root / sf.RECURRING_FILE)
 
 
 def set_change(root: Path, key: str, amount: str, start: str) -> None:

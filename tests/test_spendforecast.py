@@ -181,3 +181,14 @@ def test_lines_you_set_split_a_shop_into_its_own_recurring_charge(tmp_path: Path
     assert "groceryco markets" not in recs  # the shopping trips stay ordinary spending
     sp.save_line(rx[0].key, "", path=p)  # clear: back to the rules
     assert rx[0].key not in sp.load_lines(p)
+
+
+def test_your_own_name_for_a_recurring_charge(tmp_path: Path) -> None:
+    p = tmp_path / "spending_recurring.yaml"
+    items = monthly("PAYPAL *VIDEOCO CHAN8005551234 CA", "3.23", LAST12)
+    assert sf.forecast(items, {}, TODAY).recurring[0].name == "Videoco CA"
+    sf.save_name("videoco ca", "  Cooking   channel ", p)
+    rec = sf.forecast(items, sf.load_marks(p), TODAY, names=sf.load_names(p)).recurring[0]
+    assert rec.name == "Cooking channel" and rec.source == "detected"  # a name alone doesn't change the cadence
+    sf.save_name("videoco ca", "", p)
+    assert sf.load_names(p) == {} and "videoco" not in p.read_text()

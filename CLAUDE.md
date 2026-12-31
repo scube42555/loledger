@@ -295,7 +295,7 @@ After classification:
     (last 12 complete months minus every recurring group, ended ones too) + charges due per month for `HORIZON` months
     from next month; months with ≥ `ALERT_MIN` of yearly/quarterly renewals are the page-top heads-up. The user's
     repeat marks (month/quarter/year/none, by merchant key) are in the gitignored `spending_recurring.yaml`
-    (`save_mark`, POST `/spending/recurring`); "Seen once" = single Subscriptions charges in 13 months with no mark.
+    (`save_mark`; `name:` = your display name, `save_name`; POST `/spending/recurring`); "Seen once" = single Subscriptions charges in 13 months with no mark.
     Same file: `amount:` + `from:` = a known price change (`Recurring.amount_on`), and `added: true` entries = a
     subscription not on a statement yet (`load_added`), forecast from `start` until a spending line matching its name
     (dated from 5 days before) appears; that line's merchant then takes its cadence, so it never counts twice.

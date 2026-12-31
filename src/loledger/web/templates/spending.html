@@ -100,11 +100,15 @@
             <td class="r muted">{{ r.per_year|money(cents=False) }}</td>
             <td class="small">{{ r.next.strftime('%b %-d, %Y') }}</td>
             <td>{% if r.source == 'added' %}<span class="small">{{ r.label }}</span>
-              <form method="post" action="{{ url_for('spending_recurring') }}" class="inline" onsubmit="return confirm('Remove {{ r.name }}?')">
+              <form method="post" action="{{ url_for('spending_recurring') }}" class="inline" onsubmit="return confirm({{ ('Remove ' ~ r.name ~ '?')|tojson|forceescape }})">
                 <input type="hidden" name="action" value="remove"><input type="hidden" name="key" value="{{ r.key }}">
                 <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn small ghost" title="Remove">🗑</button></form>
               {% else %}{{ repeat_form(r.key, marks.get(r.key, ''), auto='detected: ' ~ r.label) }}{% endif %}
-              <details class="note-edit"><summary class="muted small">✎ price change</summary>
+              <details class="note-edit"><summary class="muted small">✎ name, price change</summary>
+                {% if r.source != 'added' %}<form method="post" action="{{ url_for('spending_recurring') }}">
+                  <input type="hidden" name="action" value="rename"><input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+                  <input class="input small" name="name" size="18" maxlength="60" value="{{ rec_names.get(r.key, '') }}" placeholder="{{ r.name }}" title="Your name for it (empty: the statement's)">
+                  <button class="btn small primary">Rename</button></form>{% endif %}
                 <form method="post" action="{{ url_for('spending_recurring') }}">
                   <input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="back" value="{{ request.full_path }}">
                   <input class="input small" name="amount" inputmode="decimal" size="6" placeholder="11.00" value="{{ r.change[1] if r.change else '' }}" title="New amount (empty removes the change)">
@@ -130,7 +134,7 @@
           <td>last {{ r.last.isoformat() }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
       <div class="muted small">Detected from the gaps between a merchant's charges (monthly needs three, or two of the same amount;
         yearly two, a year apart). One that misses its date by a few weeks has stopped. Change how one repeats, or pick
-        “not recurring”, with its menu, and set a price change you know is coming (an introductory rate ending) under ✎;
+        “not recurring”, with its menu; under ✎, give it your own name or set a price change you know is coming (an introductory rate ending);
         saved in <code>spending_recurring.yaml</code>. Any line in the list below can be set too (✎).</div>
     </div>
   </div>
