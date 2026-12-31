@@ -29,6 +29,7 @@ from .banking import AMEX, BankTxn, Books
 
 RULES_FILE = Path("spending.yaml")
 CASH_FILE = Path("spending_cash.yaml")
+LINES_FILE = Path("spending_lines.yaml")
 CASH_ACCOUNT = "Cash"
 CASH = "Cash"
 
@@ -137,6 +138,45 @@ class AmountRule:
 class Rules:
     merchants: list[tuple[str, str, str]] = field(default_factory=list)   # (regex, category, label)
     amounts: list[AmountRule] = field(default_factory=list)
+    lines: dict[str, tuple[str, str]] = field(default_factory=dict)        # line key -> (category, label), set per line
+
+
+def load_lines(path: Path = LINES_FILE) -> dict[str, tuple[str, str]]:
+    """spending_lines.yaml: one line's category (and label) set on the Spending page, by line key (`BankTxn.key`):
+    <key>: {category: Health, label: Prescription, line: "2026-03-14 · Amex · GROCERYCO #12 … · -24.10"}.
+    Checked before every rule."""
+    if not path.exists():
+        return {}
+    try:
+        doc = yaml.safe_load(path.read_text().expandtabs(4)) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path} can't be read: {getattr(e, 'problem', None) or e}") from e
+    out: dict[str, tuple[str, str]] = {}
+    for k, v in (doc.items() if isinstance(doc, dict) else []):
+        if isinstance(v, dict) and v.get("category"):
+            out[str(k)] = (str(v["category"]), str(v.get("label") or ""))
+    return out
+
+
+def save_line(key: str, category: str, label: str = "", line: str = "", path: Path = LINES_FILE) -> None:
+    """Set one line's category and label, or with an empty category go back to the rules."""
+    doc: dict[str, Any] = {}
+    if path.exists():
+        try:
+            d = yaml.safe_load(path.read_text().expandtabs(4)) or {}
+            doc = d if isinstance(d, dict) else {}
+        except yaml.YAMLError:
+            raise ValueError(f"{path} can't be read: fix it by hand first") from None
+    category, label = " ".join(category.split()), " ".join(label.split())[:60]
+    if category:
+        doc[key] = {"category": category, **({"label": label} if label else {}), **({"line": line} if line else {})}
+    else:
+        doc.pop(key, None)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("# One line's category (and label), set on the Spending page (gitignored). Keyed by line;\n"
+                   "# checked before every rule. Remove an entry to let the rules decide again.\n"
+                   + (yaml.safe_dump(doc, sort_keys=True, allow_unicode=True, width=120) if doc else ""))
+    tmp.replace(path)
 
 
 def _loose(text: str) -> str:
@@ -222,7 +262,10 @@ def categorize(books: Books, rules: Rules | None = None) -> list[Item]:
     for t in books.txns:
         desc = t.description
         cat, rule, label = "", "", ""
-        for rx, c, lab in user:
+        if t.key in rules.lines:
+            cat, label = rules.lines[t.key]
+            rule = "you set this line"
+        for rx, c, lab in ([] if cat else user):
             if rx.search(desc):
                 cat, rule, label = c, f"your rule “{rx.pattern}”", lab
                 break

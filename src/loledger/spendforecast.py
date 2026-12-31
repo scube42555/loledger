@@ -11,6 +11,13 @@ A charge seen only once can't be told apart from a one-off purchase: you mark it
 Spending page, saved in `spending_recurring.yaml` (gitignored) by merchant key:
   chartsite pro: {every: year, line: "2026-03-14 · Amex · CHARTSITE*PRO NEW YORK · -199.00"}
 every: month | quarter | year | none (not recurring: never forecast, counted in the typical spending).
+A known price change (an introductory rate ending) is `amount:` with `from:` (the first day it applies):
+  radioco com: {every: month, amount: 9.99, from: 2027-02-01}
+A subscription not on a statement yet (signed up today) is added by hand with its first charge date:
+  streamco: {added: true, name: StreamCo, every: year, amount: 99, start: 2026-12-30}
+It is forecast from `start` until a spending line containing its name (`match:`, default the name; spaces and case
+ignored) dated from a few days before `start` turns up; then that line's merchant takes its `every` and the hand
+entry stops counting, so nothing is counted twice.
 A recurring charge that has missed its due date by more than its grace (judged against the newest line of its
 account, so statements not downloaded yet don't end it) has ended.
 """
@@ -92,30 +99,148 @@ def load_marks(path: Path = RECURRING_FILE) -> dict[str, str]:
     return out
 
 
+def load_changes(path: Path = RECURRING_FILE) -> dict[str, tuple[date, Decimal]]:
+    """spending_recurring.yaml -> {merchant key: (from, new amount)}: a price change you know is coming."""
+    if not path.exists():
+        return {}
+    try:
+        doc = yaml.safe_load(path.read_text().expandtabs(4)) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path} can't be read: {getattr(e, 'problem', None) or e}") from e
+    out: dict[str, tuple[date, Decimal]] = {}
+    for k, v in (doc.items() if isinstance(doc, dict) else []):
+        if not isinstance(v, dict) or v.get("amount") is None or not v.get("from"):
+            continue
+        try:
+            start = v["from"] if isinstance(v["from"], date) else date.fromisoformat(str(v["from"]))
+            out[str(k).strip().lower()] = (start, abs(Decimal(str(v["amount"]))))
+        except (ValueError, ArithmeticError) as e:
+            raise ValueError(f"{path}: {k}: amount: and from: (a date) ({e})") from e
+    return out
+
+
+@dataclass(frozen=True)
+class Added:
+    key: str
+    name: str
+    every: str
+    amount: Decimal
+    start: date
+    match: str
+
+
+def load_added(path: Path = RECURRING_FILE) -> list[Added]:
+    """The subscriptions you added by hand (`added: true` entries)."""
+    out: list[Added] = []
+    for k, v in _read_doc(path, strict=True).items():
+        if not v.get("added"):
+            continue
+        try:
+            every = str(v["every"]).lower()
+            start = v["start"] if isinstance(v["start"], date) else date.fromisoformat(str(v["start"]))
+            if every not in EVERY:
+                raise ValueError(f"every: {every}")
+            name = str(v.get("name") or k)
+            out.append(Added(key=str(k).lower(), name=name, every=every, amount=abs(Decimal(str(v["amount"]))),
+                             start=start, match=str(v.get("match") or name)))
+        except (KeyError, ValueError, ArithmeticError) as e:
+            raise ValueError(f"{path}: {k}: an added subscription needs every, amount and start ({e})") from e
+    return out
+
+
+def save_added(name: str, amount: str, every: str, start: str, path: Path = RECURRING_FILE) -> None:
+    """Add a subscription that isn't on a statement yet (raises ValueError with a readable message)."""
+    name = " ".join(name.split())
+    if not name:
+        raise ValueError("Enter the subscription's name as it will show on the statement, e.g. StreamCo.")
+    try:
+        amt = abs(Decimal(amount.replace("$", "").replace(",", "").strip()))
+    except ArithmeticError:
+        raise ValueError("Enter the amount, e.g. 99.00.") from None
+    if not amt:
+        raise ValueError("Enter the amount, e.g. 99.00.")
+    if every not in EVERY:
+        raise ValueError("Pick how often it renews.")
+    try:
+        d = date.fromisoformat(start.strip())
+    except ValueError:
+        raise ValueError("Enter the date of the first charge.") from None
+    doc = _read_doc(path)
+    key = re.sub(r"[^a-z0-9&' ]+", " ", name.lower()).strip() or name.lower()
+    _write_doc(doc, key, {"added": True, "name": name, "every": every,
+                          "amount": float(amt) if amt != int(amt) else int(amt), "start": d.isoformat()}, path)
+
+
+def remove_entry(key: str, path: Path = RECURRING_FILE) -> None:
+    doc = _read_doc(path)
+    doc.pop(key.strip().lower(), None)
+    _write_doc(doc, "", {}, path)
+
+
+def _read_doc(path: Path, strict: bool = False) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        d = yaml.safe_load(path.read_text().expandtabs(4)) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path} can't be read: {getattr(e, 'problem', None) or e}" if strict
+                         else f"{path} can't be read: fix it by hand first") from None
+    return {str(k): (v if isinstance(v, dict) else {"every": v}) for k, v in d.items()} if isinstance(d, dict) else {}
+
+
 def save_mark(key: str, every: str, line: str = "", path: Path = RECURRING_FILE) -> None:
     """Set how a merchant repeats (every = month | quarter | year | none), or with every = "" go back to detecting it
-    from the lines. Rewrites spending_recurring.yaml atomically; entries keep the line they were marked from."""
-    doc: dict[str, Any] = {}
-    if path.exists():
-        try:
-            d = yaml.safe_load(path.read_text().expandtabs(4)) or {}
-            doc = d if isinstance(d, dict) else {}
-        except yaml.YAMLError:
-            raise ValueError(f"{path} can't be read: fix it by hand first") from None
+    from the lines (a price change you set stays). Rewrites spending_recurring.yaml atomically; entries keep the line
+    they were marked from."""
+    doc = _read_doc(path)
     key = key.strip().lower()
     if not key:
         return
+    entry = dict(doc.get(key) or {})
     if every in (*EVERY, "none"):
-        old = doc.get(key)
-        prev: dict[str, Any] = old if isinstance(old, dict) else {}
-        doc[key] = {"every": every, **({"line": line or prev.get("line")} if line or prev.get("line") else {})}
+        entry["every"] = every
     elif every == "":
-        doc.pop(key, None)
+        entry.pop("every", None)
     else:
         raise ValueError(f"unknown repeat {every!r}")
+    if line:
+        entry["line"] = line
+    _write_doc(doc, key, entry, path)
+
+
+def save_change(key: str, amount: str, start: str, path: Path = RECURRING_FILE) -> None:
+    """A price change from a date (start: YYYY-MM-DD, or YYYY-MM = the 1st); an empty amount removes it."""
+    doc = _read_doc(path)
+    key = key.strip().lower()
+    if not key:
+        return
+    entry = dict(doc.get(key) or {})
+    if not amount.strip():
+        entry.pop("amount", None)
+        entry.pop("from", None)
+    else:
+        try:
+            amt = abs(Decimal(amount.replace("$", "").replace(",", "").strip()))
+        except ArithmeticError:
+            raise ValueError("Enter the new amount, e.g. 11 or 10.99.") from None
+        try:
+            d = date.fromisoformat(start + "-01" if len(start.strip()) == 7 else start.strip())
+        except ValueError:
+            raise ValueError("Enter the month the new amount starts.") from None
+        entry["amount"] = float(amt) if amt != int(amt) else int(amt)
+        entry["from"] = d.isoformat()
+    _write_doc(doc, key, entry, path)
+
+
+def _write_doc(doc: dict[str, Any], key: str, entry: dict[str, Any], path: Path) -> None:
+    if set(entry) - {"line"}:
+        doc[key] = entry
+    elif key:
+        doc.pop(key, None)
     tmp = path.with_suffix(".tmp")
     tmp.write_text("# How your charges repeat, set on the Spending page (gitignored). Keyed by merchant;\n"
-                   "# every: month | quarter | year | none (not recurring). Remove an entry to let the page detect it.\n"
+                   "# every: month | quarter | year | none (not recurring); amount: + from: a price change from that date.\n"
+                   "# Remove an entry to let the page detect it.\n"
                    + (yaml.safe_dump(doc, sort_keys=True, allow_unicode=True, width=120) if doc else ""))
     tmp.replace(path)
 
@@ -129,17 +254,22 @@ class Recurring:
     category: str
     account: str
     every: str               # month | quarter | year
-    source: str              # "detected" | "you"
+    source: str              # "detected" | "you" | "added" (by hand, not on a statement yet)
     amount: Decimal          # expected per charge
     last: date
     next: date               # first expected charge after today
     charges: int
     ended: bool = False
     items: list[Item] = field(default_factory=list)
+    change: tuple[date, Decimal] | None = None   # (from, new amount) you set
+
+    def amount_on(self, d: date) -> Decimal:
+        return self.change[1] if self.change and d >= self.change[0] else self.amount
 
     @property
     def per_year(self) -> Decimal:
-        return self.amount * 12 / MONTHS_STEP[self.every]
+        """At the going rate (after a price change you set)."""
+        return (self.change[1] if self.change else self.amount) * 12 / MONTHS_STEP[self.every]
 
     @property
     def label(self) -> str:
@@ -155,7 +285,18 @@ def _charges(items: list[Item]) -> list[tuple[date, Decimal]]:
 
 
 def detect_every(charges: list[tuple[date, Decimal]]) -> str:
-    """month | quarter | year from the gaps between the last few charges, or "" when they don't repeat evenly."""
+    """month | quarter | year from the gaps between the last few charges, or "" when they don't repeat evenly. When
+    they don't, the charges near the usual amount (within 25% of the median) are tried alone: a bill with the odd
+    extra payment (a mortgage's extra principal) still repeats."""
+    every = _every(charges)
+    if every or len(charges) < 4:
+        return every
+    mid = statistics.median([v for _, v in charges[-12:]])
+    usual = [(d, v) for d, v in charges if abs(v - mid) <= mid / 4]
+    return _every(usual) if len(usual) >= 3 and len(usual) < len(charges) else ""
+
+
+def _every(charges: list[tuple[date, Decimal]]) -> str:
     recent = charges[-7:]
     if len(recent) < 2:
         return ""
@@ -178,9 +319,30 @@ def _amount(charges: list[tuple[date, Decimal]], every: str) -> Decimal:
     return Decimal(statistics.median([v for _, v in charges[-3:]]))
 
 
-def find_recurring(items: list[Item], marks: dict[str, str], today: date) -> tuple[list[Recurring], set[str]]:
+def _loose_re(text: str) -> re.Pattern[str]:
+    return re.compile(r"\s*".join(re.escape(c) for c in text if not c.isspace()), re.IGNORECASE)
+
+
+def find_recurring(items: list[Item], marks: dict[str, str], today: date,
+                   changes: dict[str, tuple[date, Decimal]] | None = None,
+                   added: list[Added] | None = None) -> tuple[list[Recurring], set[str]]:
     """Recurring charges (active and ended) and the merchant keys they cover (so the typical spending leaves them
-    out). Only spending lines count; cash, unlabelled checks and offsets never repeat on their own."""
+    out). Only spending lines count; cash, unlabelled checks and offsets never repeat on their own. A subscription
+    you added by hand counts until its first charge is on a statement, then that merchant takes its cadence."""
+    marks = dict(marks)
+    changes = dict(changes or {})
+    pending: list[Added] = []
+    for a in added or []:
+        rx = _loose_re(a.match)
+        hit = [it for it in items if it.kind == "spending" and it.txn.date >= a.start - timedelta(days=5)
+               and rx.search(it.txn.description)]
+        if hit:
+            k = merchant_key(min(hit, key=lambda it: it.txn.date))
+            marks.setdefault(k, a.every)
+            if a.key in changes:
+                changes.setdefault(k, changes[a.key])
+        else:
+            pending.append(a)
     newest: dict[str, date] = {}
     for it in items:
         newest[it.txn.account] = max(newest.get(it.txn.account, it.txn.date), it.txn.date)
@@ -214,7 +376,16 @@ def find_recurring(items: list[Item], marks: dict[str, str], today: date) -> tup
         latest = max(its, key=lambda it: it.txn.date)
         out.append(Recurring(key=k, name=latest.label or display_name(k), description=latest.txn.description, category=latest.category, account=acct,
                              every=every, source="you" if mark else "detected", amount=_amount(ch, every), last=last_d,
-                             next=nxt, charges=len(ch), ended=ended, items=its))
+                             next=nxt, charges=len(ch), ended=ended, items=its,
+                             change=(changes or {}).get(k)))
+    for a in pending:
+        nxt, n = a.start, 0
+        while nxt <= today:
+            n += 1
+            nxt = add_months(a.start, MONTHS_STEP[a.every] * n)
+        out.append(Recurring(key=a.key, name=a.name, description=f"{a.name} (added by you; not on a statement yet)",
+                             category=SUBSCRIPTIONS, account="", every=a.every, source="added", amount=a.amount,
+                             last=a.start, next=nxt, charges=0, change=changes.get(a.key)))
     out.sort(key=lambda r: (r.ended, -r.per_year))
     return out, covered
 
@@ -243,6 +414,10 @@ def candidates(items: list[Item], marks: dict[str, str], covered: set[str], toda
 class Due:
     when: date
     rec: Recurring
+
+    @property
+    def amount(self) -> Decimal:
+        return self.rec.amount_on(self.when)
 
 
 @dataclass
@@ -295,8 +470,9 @@ def typical_spending(items: list[Item], covered: set[str], today: date) -> tuple
     return sum((by.get(m, Decimal(0)) for m in months), Decimal(0)) / len(months), len(months)
 
 
-def forecast(items: list[Item], marks: dict[str, str], today: date) -> Forecast:
-    recs, covered = find_recurring(items, marks, today)
+def forecast(items: list[Item], marks: dict[str, str], today: date,
+             changes: dict[str, tuple[date, Decimal]] | None = None, added: list[Added] | None = None) -> Forecast:
+    recs, covered = find_recurring(items, marks, today, changes, added)
     typical, n = typical_spending(items, covered, today)
     start = add_months(today.replace(day=1), 1)
     end = add_months(start, HORIZON)
@@ -318,8 +494,8 @@ def forecast(items: list[Item], marks: dict[str, str], today: date) -> Forecast:
     for k in keys:
         ds = sorted(due[k], key=lambda x: (x.when, x.rec.name))
         months.append(Month(month=k, typical=typical, due=ds,
-                            monthly=sum((x.rec.amount for x in ds if x.rec.every == "month"), Decimal(0)),
-                            renewals=sum((x.rec.amount for x in ds if x.rec.every != "month"), Decimal(0))))
+                            monthly=sum((x.amount for x in ds if x.rec.every == "month"), Decimal(0)),
+                            renewals=sum((x.amount for x in ds if x.rec.every != "month"), Decimal(0))))
     avg = sum((m.total for m in months), Decimal(0)) / len(months)
     alerts = [m for m in months if m.renewals >= ALERT_MIN]
     soon.sort(key=lambda x: (x.when, x.rec.name))

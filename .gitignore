@@ -33,5 +33,6 @@ spending.yaml
 spending_notes.yaml
 spending_cash.yaml
 spending_recurring.yaml
+spending_lines.yaml
 
 node_modules/

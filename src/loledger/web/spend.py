@@ -30,11 +30,13 @@ class Filters:
     account: str = ""
     kind: str = "spending"
     q: str = ""
+    span: str = ""        # "all": the line list covers every month, whatever period the charts show
 
     @classmethod
     def parse(cls, args: Any) -> Filters:
         f = cls(period=args.get("period", "12m") or "12m", month=args.get("month", ""), category=args.get("category", ""),
-                account=args.get("account", ""), kind=args.get("kind", "spending"), q=args.get("q", "").strip())
+                account=args.get("account", ""), kind=args.get("kind", "spending"), q=args.get("q", "").strip(),
+                span="all" if args.get("span") == "all" else "")
         if f.kind not in (*sp.KINDS, "all"):
             f.kind = "spending"
         return f
@@ -114,6 +116,10 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
         rules = sp.load_rules(root / sp.RULES_FILE)
     except ValueError as e:
         rules, rules_error = sp.Rules(), str(e)
+    try:
+        rules.lines = sp.load_lines(root / sp.LINES_FILE)
+    except ValueError as e:
+        rules_error = (rules_error + "; " if rules_error else "") + str(e)
     items = sp.categorize(books, rules)
     try:
         cash = sp.load_cash(root / sp.CASH_FILE)
@@ -122,9 +128,11 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
     items += sp.cash_items(cash)
     try:
         marks = sf.load_marks(root / sf.RECURRING_FILE)
+        changes = sf.load_changes(root / sf.RECURRING_FILE)
+        added = sf.load_added(root / sf.RECURRING_FILE)
     except ValueError as e:
-        marks, rules_error = {}, (rules_error + "; " if rules_error else "") + str(e)
-    fc = sf.forecast(items, marks, today)
+        marks, changes, added, rules_error = {}, {}, [], (rules_error + "; " if rules_error else "") + str(e)
+    fc = sf.forecast(items, marks, today, changes, added)
     repeating = {r.key: r for r in fc.recurring if not r.ended}
     notes = load_notes(root)
     f = Filters.parse(args)
@@ -156,7 +164,8 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
                      "net": summary.income[m] - s, "partial": m >= this_month})
 
     keep = set(months)
-    hits = [it for it in items if it.month in keep and not it.offset
+    listed = set(every) if f.span == "all" else keep
+    hits = [it for it in items if it.month in listed and not it.offset
             and (f.kind == "all" or it.kind == f.kind)
             and (not f.month or it.month == f.month)
             and (not f.category or it.category == f.category
@@ -184,17 +193,35 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
         "fc_series": [{"label": "Typical other spending", "slot": 8, "data": [float(m.typical) for m in fc.months]},
                       {"label": "Monthly bills & subscriptions", "slot": 3, "data": [float(m.monthly) for m in fc.months]},
                       {"label": "Yearly & quarterly renewals", "slot": 1, "data": [float(m.renewals) for m in fc.months]}],
-        "fc_due": [[f"{x.rec.name[:40]} {x.when:%b %-d}: ${x.rec.amount:,.0f}" for x in m.due if x.rec.every != "month"]
+        "fc_due": [[f"{x.rec.name[:40]} {x.when:%b %-d}: ${x.amount:,.0f}" for x in m.due if x.rec.every != "month"]
                    for m in fc.months],
         "coverage": sp.coverage(books), "problems": books.problems,
         "uncategorized": sum(1 for it in items if it.category == sp.UNCATEGORIZED and it.month in keep),
-        "has_rules": (root / sp.RULES_FILE).exists(), "rules_error": rules_error, "empty": not books.txns,
+        "has_rules": (root / sp.RULES_FILE).exists(), "line_set": rules.lines, "rules_error": rules_error, "empty": not books.txns,
     }
 
 
 def set_repeat(root: Path, key: str, every: str, line: str = "") -> None:
     """How a merchant's charges repeat (month | quarter | year | none), or "" to detect it again."""
     sf.save_mark(key, every, line, root / sf.RECURRING_FILE)
+
+
+def add_subscription(root: Path, name: str, amount: str, every: str, start: str) -> None:
+    sf.save_added(name, amount, every, start, root / sf.RECURRING_FILE)
+
+
+def remove_subscription(root: Path, key: str) -> None:
+    sf.remove_entry(key, root / sf.RECURRING_FILE)
+
+
+def set_line(root: Path, key: str, category: str, label: str = "", line: str = "") -> None:
+    """One line's category and label (empty category: back to the rules)."""
+    sp.save_line(key, category, label, line, root / sp.LINES_FILE)
+
+
+def set_change(root: Path, key: str, amount: str, start: str) -> None:
+    """A known price change for a recurring charge (empty amount removes it)."""
+    sf.save_change(key, amount, start, root / sf.RECURRING_FILE)
 
 
 def add_cash(root: Path, when: str, amount: str, category: str, note: str, received: bool = False) -> None:

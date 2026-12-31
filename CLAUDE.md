@@ -277,7 +277,9 @@ After classification:
     (bump `PARSER` when a parser changes). A download line dated inside a statement's period is dropped (the statement
     has it); identical lines in one statement stay separate. `spending.py` gives each line a kind (spending / income /
     transfer / investing) and category: `spending.yaml` rules, then transfer rules (paying an imported card = transfer),
-    then the Amex category (carried to 2024 PDF lines of the same merchant), then `BUILTIN` keyword rules.
+    then the Amex category (carried to 2024 PDF lines of the same merchant), then `BUILTIN` keyword rules. Before all of
+    them: one line's own category/label set on the page (`Rules.lines`, gitignored `spending_lines.yaml` by `BankTxn.key`,
+    `sp.save_line`, POST `/spending/line`); a label is also the forecast's merchant key, so tagged lines group together.
     A `merchants:` value may be `{category, label}`; spending.yaml `checks:` (`AmountRule`) matches a check (or `match:` text) by amount range, with a label (a payee a
     check doesn't name). Comments per line (`BankTxn.key`) are in `spending_notes.yaml` (moved from the old `data/spending_notes.json` on first save) (`spend.save_note`, POST
     `/spending/note`); search covers them. A spending.yaml that can't be read shows a notice, never an error page.
@@ -287,12 +289,16 @@ After classification:
     follow the category's all-time rank (`--s1`..`--s8` in app.css, ordered so stacked neighbours stay apart under colour-blindness: check with the dataviz validator before changing; slot 8 = Other).
     "Coming months" (`spendforecast.py`, `#forecast`): spending lines grouped by `merchant_key` (rule label, else the
     description's first two words minus digit-bearing codes and processors like PAYPAL); `detect_every` reads the
-    cadence from the gaps (monthly 3+ charges or 2 equal, quarterly 3+, yearly 2+). A group is ended once its account
+    cadence from the gaps (monthly 3+ charges or 2 equal, quarterly 3+, yearly 2+; failing that, again with only the
+    charges within 25% of the median, so a bill with extra payments still repeats). A group is ended once its account
     has lines past the due date + `GRACE` (so undownloaded statements don't end it). The forecast = `typical_spending`
     (last 12 complete months minus every recurring group, ended ones too) + charges due per month for `HORIZON` months
     from next month; months with ≥ `ALERT_MIN` of yearly/quarterly renewals are the page-top heads-up. The user's
     repeat marks (month/quarter/year/none, by merchant key) are in the gitignored `spending_recurring.yaml`
     (`save_mark`, POST `/spending/recurring`); "Seen once" = single Subscriptions charges in 13 months with no mark.
+    Same file: `amount:` + `from:` = a known price change (`Recurring.amount_on`), and `added: true` entries = a
+    subscription not on a statement yet (`load_added`), forecast from `start` until a spending line matching its name
+    (dated from 5 days before) appears; that line's merchant then takes its cadence, so it never counts twice.
 - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
     on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
     within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the

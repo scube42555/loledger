@@ -28,7 +28,7 @@
 <div class="notice">⚠ <b>Heads-up: renewals coming up.</b> <a href="#forecast">Forecast</a>
   <ul class="tight-list">{% for m in fc.alerts %}
     <li><b>{{ month_name(m.month) }}</b>: {{ m.renewals|money(cents=False) }} in renewals
-      ({% for x in m.due if x.rec.every != 'month' %}{{ x.rec.name }} {{ x.rec.amount|money(cents=False) }} on {{ x.when.strftime('%b %-d') }}{{ ', ' if not loop.last }}{% endfor %}),
+      ({% for x in m.due if x.rec.every != 'month' %}{{ x.rec.name }} {{ x.amount|money(cents=False) }} on {{ x.when.strftime('%b %-d') }}{{ ', ' if not loop.last }}{% endfor %}),
       about {{ m.total|money(cents=False) }} expected in all</li>{% endfor %}</ul></div>
 {% endif %}
 
@@ -71,7 +71,7 @@
       {% if fc.soon %}
       <table class="t compact"><tbody>
         {% for x in fc.soon %}<tr><td>{{ x.when.strftime('%b %-d') }}</td><td title="{{ x.rec.description }}">{{ x.rec.name }}</td><td class="muted small">{{ x.rec.label }}</td>
-          <td class="r">{{ x.rec.amount|money(cents=False) }}</td></tr>{% endfor %}
+          <td class="r">{{ x.amount|money(cents=(x.amount < 10)) }}</td></tr>{% endfor %}
       </tbody></table>
       {% else %}<p class="muted small">Nothing recurring.</p>{% endif %}
       {% if fc.candidates %}
@@ -95,20 +95,43 @@
         <thead><tr><th>Merchant</th><th class="r">Each</th><th class="r">Per year</th><th>Next</th><th>Repeats</th></tr></thead>
         <tbody>
         {% for r in fc.recurring if not r.ended %}
-          <tr><td><a href="{{ link(q=r.items[0].txn.description.split()[0], kind='spending', category=None, month=None, period='all') }}#list" title="{{ r.description }} · {{ r.category }} · {{ r.charges }} charge{{ 's' if r.charges != 1 }}, last {{ r.last.isoformat() }} · {{ r.account }}">{{ r.name }}</a></td>
-            <td class="r">{{ r.amount|money(cents=False) }}</td><td class="r muted">{{ r.per_year|money(cents=False) }}</td>
+          <tr><td>{% if r.items %}<a href="{{ link(q=r.items[0].txn.description.split()[0], kind='spending', category=None, month=None, span='all') }}#list" title="{{ r.description }} · {{ r.category }} · {{ r.charges }} charge{{ 's' if r.charges != 1 }}, last {{ r.last.isoformat() }} · {{ r.account }}">{{ r.name }}</a>{% else %}<span title="{{ r.description }}">{{ r.name }}</span> <span class="chip small" title="Added by you: forecast until its first charge is on a statement">added · from {{ r.last.strftime('%b %-d') }}</span>{% endif %}</td>
+            <td class="r">{{ r.amount|money(cents=(r.amount < 10)) }}{% if r.change %}<div class="small muted" title="Price change you set">→ {{ r.change[1]|money(cents=(r.change[1] < 10)) }} from {{ r.change[0].strftime('%b %Y') }}</div>{% endif %}</td>
+            <td class="r muted">{{ r.per_year|money(cents=False) }}</td>
             <td class="small">{{ r.next.strftime('%b %-d, %Y') }}</td>
-            <td>{{ repeat_form(r.key, marks.get(r.key, ''), auto='detected: ' ~ r.label) }}</td></tr>
+            <td>{% if r.source == 'added' %}<span class="small">{{ r.label }}</span>
+              <form method="post" action="{{ url_for('spending_recurring') }}" class="inline" onsubmit="return confirm('Remove {{ r.name }}?')">
+                <input type="hidden" name="action" value="remove"><input type="hidden" name="key" value="{{ r.key }}">
+                <input type="hidden" name="back" value="{{ request.full_path }}"><button class="btn small ghost" title="Remove">🗑</button></form>
+              {% else %}{{ repeat_form(r.key, marks.get(r.key, ''), auto='detected: ' ~ r.label) }}{% endif %}
+              <details class="note-edit"><summary class="muted small">✎ price change</summary>
+                <form method="post" action="{{ url_for('spending_recurring') }}">
+                  <input type="hidden" name="key" value="{{ r.key }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+                  <input class="input small" name="amount" inputmode="decimal" size="6" placeholder="11.00" value="{{ r.change[1] if r.change else '' }}" title="New amount (empty removes the change)">
+                  from <input class="input small" type="month" name="from" value="{{ r.change[0].strftime('%Y-%m') if r.change else '' }}">
+                  <button class="btn small primary">Save</button></form></details></td></tr>
         {% endfor %}
         </tbody>
       </table>
+      <details class="note-edit" {{ 'open' if request.args.get('fc_error') }}><summary class="small">＋ Add a subscription not on a statement yet</summary>
+        <form class="filters" method="post" action="{{ url_for('spending_recurring') }}">
+          <input type="hidden" name="action" value="add"><input type="hidden" name="back" value="{{ request.full_path }}">
+          <label>Name <input class="input small" name="name" placeholder="StreamCo" size="14" required title="As it will show on the statement"></label>
+          <label>Amount <input class="input small" name="amount" inputmode="decimal" placeholder="99.00" size="7" required></label>
+          <label>Renews <select class="input small" name="every">{% for k in ['month', 'quarter', 'year'] %}<option value="{{ k }}" {{ 'selected' if k == 'year' }}>{{ every_label[k] }}</option>{% endfor %}</select></label>
+          <label>First charge <input class="input small" type="date" name="start" value="{{ today }}" required></label>
+          <div class="actions"><button class="btn small primary">Add</button></div>
+        </form>
+        <div class="muted small">For one you just signed up for. It's forecast from the first charge until a statement line with its name
+          shows up; then that line carries on (and the hand entry stops counting).</div></details>
       {% set ended = fc.recurring|selectattr('ended')|list %}
       {% if ended %}<details class="muted small"><summary>{{ ended|length }} that stopped</summary>
         <table class="t compact"><tbody>{% for r in ended %}<tr><td>{{ r.name }}</td><td>{{ r.label }}</td><td class="r">{{ r.amount|money(cents=False) }}</td>
           <td>last {{ r.last.isoformat() }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
       <div class="muted small">Detected from the gaps between a merchant's charges (monthly needs three, or two of the same amount;
         yearly two, a year apart). One that misses its date by a few weeks has stopped. Change how one repeats, or pick
-        “not recurring”, with its menu; saved in <code>spending_recurring.yaml</code>. Any line in the list below can be set too (✎).</div>
+        “not recurring”, with its menu, and set a price change you know is coming (an introductory rate ending) under ✎;
+        saved in <code>spending_recurring.yaml</code>. Any line in the list below can be set too (✎).</div>
     </div>
   </div>
 </section>
@@ -169,7 +192,7 @@
 
 <section class="card" id="list">
   <form class="filters" method="get" action="{{ url_for('spending') }}#list">
-    <input type="hidden" name="period" value="{{ f.period }}">
+    <input type="hidden" name="period" value="{{ f.period }}">{% if f.span %}<input type="hidden" name="span" value="{{ f.span }}">{% endif %}
     <label>Type <select class="input" name="kind">
       {% for k, lab in [('spending', 'Spending'), ('income', 'Income'), ('transfer', 'Transfers between your accounts'), ('investing', 'Investing'), ('all', 'Everything')] %}
       <option value="{{ k }}" {{ 'selected' if f.kind == k }}>{{ lab }}</option>{% endfor %}</select></label>
@@ -183,7 +206,8 @@
     <label>Search <input class="input" name="q" value="{{ f.q }}" placeholder="merchant or comment" size="16"></label>
     <div class="actions"><a class="btn ghost" href="{{ url_for('spending') }}?period={{ f.period }}#list">Clear</a><button class="btn primary">Show</button></div>
   </form>
-  <p class="muted small">{{ '{:,}'.format(n_items) }} line{{ 's' if n_items != 1 }} · {{ items_total|money(signed=True) }}{% if n_items > items|length %} · newest {{ items|length }} shown{% endif %}</p>
+  <datalist id="line-cats">{% for c in all_categories %}<option value="{{ c }}">{% endfor %}</datalist>
+  <p class="muted small">{{ '{:,}'.format(n_items) }} line{{ 's' if n_items != 1 }} · {{ items_total|money(signed=True) }}{% if n_items > items|length %} · newest {{ items|length }} shown{% endif %}{% if f.span %} · every month, not just the period above (<a href="{{ link(span=None) }}#list">only the period</a>){% endif %}</p>
   <table class="t compact">
     <thead><tr><th>Date</th><th>Account</th><th>Description</th><th>Category</th><th class="r">Amount</th></tr></thead>
     <tbody>
@@ -198,9 +222,15 @@
               <input type="hidden" name="key" value="{{ it.txn.key }}"><input type="hidden" name="line" value="{{ line_text(it) }}"><input type="hidden" name="back" value="{{ request.full_path }}">
               <input class="input small" name="note" value="{{ note }}" maxlength="500" size="36" placeholder="Comment (empty removes it)">
               <button class="btn small primary">Save</button></form>
+            <form method="post" action="{{ url_for('spending_line') }}" class="line-set">
+              <input type="hidden" name="key" value="{{ it.txn.key }}"><input type="hidden" name="line" value="{{ line_text(it) }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+              <span class="muted small">This line is</span>
+              <input class="input small" name="category" list="line-cats" value="{{ line_set[it.txn.key][0] if it.txn.key in line_set else '' }}" placeholder="{{ it.category }}" size="16" title="Category for this line only">
+              <input class="input small" name="label" value="{{ line_set[it.txn.key][1] if it.txn.key in line_set else '' }}" placeholder="label, e.g. Prescription" size="16" maxlength="60">
+              <button class="btn small primary">Set</button>{% if it.txn.key in line_set %}<button class="btn small ghost" name="clear" value="1" title="Back to the rules">Clear</button>{% endif %}</form>
             {% if rk %}<div class="muted small">Repeats: {{ repeat_form(rk, marks.get(rk, ''), line_text(it), 'n-' ~ it.txn.key,
               'detected: ' ~ repeating[rk].label if rk in repeating else 'detect (not recurring now)') }}</div>{% endif %}</details></td>
-        <td title="{{ it.rule }}">{{ it.category }}</td>
+        <td title="{{ it.rule }}">{{ it.category }}{% if it.txn.key in line_set %} <span class="muted small" title="You set this line">✎</span>{% endif %}</td>
         <td class="r {{ 'pos' if it.txn.amount > 0 else '' }}">{{ it.txn.amount|money(signed=True) }}
           {% if it.txn.ref.startswith('cash:') %}<form method="post" action="{{ url_for('spending_cash_delete') }}" class="inline"
             onsubmit="return confirm('Remove this cash expense?')"><input type="hidden" name="id" value="{{ it.txn.ref[5:] }}">

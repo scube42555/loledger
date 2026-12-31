@@ -267,3 +267,14 @@ def test_page_builds_a_forecast_and_saves_repeat_marks(banks: Path) -> None:
     assert ctx["marks"] == {key: "year"} and ctx["repeating"][key].source == "you"
     (banks / sf.RECURRING_FILE).write_text("a: [unclosed\n")  # a broken file is a notice, not an error page
     assert "spending_recurring.yaml" in spend.build(banks, {}, today=date(2026, 12, 27))["rules_error"]
+
+
+def test_span_all_widens_only_the_list(banks: Path) -> None:
+    from loledger.web import spend
+    (banks / "exports").mkdir()
+    (banks / "banks").rename(banks / "exports" / "banks")
+    today = date(2026, 12, 27)
+    period = spend.build(banks, {"kind": "all"}, today=today)
+    wide = spend.build(banks, {"kind": "all", "span": "all"}, today=today)
+    assert wide["months"] == period["months"]  # the charts keep the last 12 months
+    assert {it.txn.date.year for it in wide["items"]} > {it.txn.date.year for it in period["items"]}

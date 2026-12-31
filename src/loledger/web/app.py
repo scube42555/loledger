@@ -690,12 +690,28 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         """Say how a merchant's charges repeat (or that they don't), then back to the same view."""
         f = request.form
         try:
-            spend.set_repeat(root, f.get("key", ""), f.get("every", ""), f.get("line", ""))
+            if f.get("action") == "add":
+                spend.add_subscription(root, f.get("name", ""), f.get("amount", ""), f.get("every", ""), f.get("start", ""))
+            elif f.get("action") == "remove":
+                spend.remove_subscription(root, f.get("key", ""))
+            elif "amount" in f:
+                spend.set_change(root, f.get("key", ""), f.get("amount", ""), f.get("from", ""))
+            else:
+                spend.set_repeat(root, f.get("key", ""), f.get("every", ""), f.get("line", ""))
         except ValueError as e:
             back = _spending_back("forecast").split("#")[0]
             sep = "&" if "?" in back else "?"
             return redirect(f"{back}{sep}{urlencode({'fc_error': str(e)})}#forecast")
         return redirect(_spending_back(quote(f.get("anchor", "") or "forecast", safe="-")))
+
+    @app.post("/spending/line")
+    def spending_line() -> Any:
+        """Set one line's category and label (or clear it), then back to the same view (and row)."""
+        f = request.form
+        key = f.get("key", "")
+        if key:
+            spend.set_line(root, key, "" if f.get("clear") else f.get("category", ""), f.get("label", ""), f.get("line", ""))
+        return redirect(_spending_back(quote("n-" + key, safe="-")))
 
     @app.post("/spending/note")
     def spending_note() -> Any:

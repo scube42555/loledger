@@ -68,6 +68,7 @@ Your own data stays out of git (see `.gitignore`). Start from the samples:
 | `spending_notes.yaml` | (written by the Spending page) | your comments on bank and card lines |
 | `spending_cash.yaml` | (written by the Spending page) | cash you spent or received |
 | `spending_recurring.yaml` | (written by the Spending page) | how your charges repeat (monthly, quarterly, yearly, not recurring) |
+| `spending_lines.yaml` | (written by the Spending page) | one line's category and label, set by you (beats every rule) |
 | `.env` | `.env.example` | API keys |
 
 Exchange exports (`exports/`), the database (`data/`), imported 1099-DAs and all generated reports are git-ignored too.
@@ -219,7 +220,9 @@ The web app has five pages:
   own balances. Transfers between your accounts and payments to an imported card aren't spending (the card's
   purchases are). Categories come from Amex's own, then built-in merchant rules; correct them in `spending.yaml`
   (by merchant, or a check by its amount range, e.g. a bill paid by check; either can add a label shown beside the line). ✎ next to a line adds a comment
-  (kept in `spending_notes.yaml`, searchable).
+  (kept in `spending_notes.yaml`, searchable). The same ✎ sets one line's own category and label ("This line is …", kept in
+  `spending_lines.yaml`), e.g. a pharmacy fill paid at the grocery store; lines with the same label are one merchant for the
+  forecast, so monthly refills are found as a recurring charge.
   Cash you spend (a tip, a meal) or receive (a gift) is added on the same page and kept in `spending_cash.yaml`: an
   expense moves its amount out of Cash (your ATM withdrawals) into its category, so nothing counts twice.
   "Coming months" forecasts the next 12 months: your typical spending outside recurring charges (average of the last
@@ -227,7 +230,8 @@ The web app has five pages:
   (monthly, quarterly or yearly; one that misses its date has stopped). A month whose yearly or quarterly renewals
   come to $100 or more gets a heads-up at the top of the page. A subscription charged only once so far is listed
   under "Seen once" to mark Monthly / Yearly / No; any merchant's repeat can be changed (its menu, or ✎ on a line),
-  kept in `spending_recurring.yaml`.
+  kept in `spending_recurring.yaml`. A known price change (an introductory rate ending) is set under ✎ price change,
+  and a subscription you just signed up for, not on a statement yet, is added by hand until its charge shows up.
   Statements are read once and kept in `data/bank_statements.json`.
 - **Tax reports:** opens the last year you viewed, or the most recent one. ←/→ (buttons or arrow keys)
   switch years. Each year shows its summary, the Form 8949 summary totals, the downloads (IRS PDFs,

@@ -79,6 +79,7 @@ tr.inactive > td:not(:last-child) { opacity: .55; }
 .input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 7px; padding: 6px 10px; font: inherit; }
 .inline { display: inline; } .stack { display: grid; gap: 10px; } .stack label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .notice { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
+.line-set { margin-top: 4px; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .notice .tight-list { margin: 4px 0 0; padding-left: 20px; } .notice .tight-list li { margin: 2px 0; }
 .notice.row { display: flex; align-items: center; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
 h3.sub { margin-top: 18px; }
