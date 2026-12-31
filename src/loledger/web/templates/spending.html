@@ -284,7 +284,8 @@
       },
       onHover: (e, els, chart) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; },
       plugins: {legend: {position: 'bottom', labels: {color: css('--muted'), boxWidth: 10, boxHeight: 10}},
-        tooltip: {itemSort: (a, b) => b.parsed.y - a.parsed.y, filter: c => c.parsed.y !== 0,
+        // listed in the bar's own order: top segment first, the bottom one (largest overall) last
+        tooltip: {itemSort: (a, b) => b.datasetIndex - a.datasetIndex, filter: c => c.parsed.y !== 0,
           callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
                       footer: cs => 'Total: ' + fmt(cs.reduce((t, c) => t + c.parsed.y, 0))}}},
       scales: {x: {stacked: true, ticks: {color: css('--muted')}, grid: {display: false}},
@@ -299,7 +300,7 @@
       borderColor: css('--card'), borderWidth: {top: 2, bottom: 0, left: 0, right: 0}, borderSkipped: false, maxBarThickness: 36}))},
     options: {responsive: true, maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
       plugins: {legend: {position: 'bottom', labels: {color: css('--muted'), boxWidth: 10, boxHeight: 10}},
-        tooltip: {filter: c => c.parsed.y !== 0, callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
+        tooltip: {itemSort: (a, b) => b.datasetIndex - a.datasetIndex, filter: c => c.parsed.y !== 0, callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
           footer: cs => ['Total: ' + fmt(cs.reduce((t, c) => t + c.parsed.y, 0)), ...due[cs[0].dataIndex]]}}},
       scales: {x: {stacked: true, ticks: {color: css('--muted')}, grid: {display: false}},
                y: {stacked: true, ticks: {color: css('--muted'), callback: v => '$' + Number(v).toLocaleString()}, grid: {color: css('--grid')}}}}});
