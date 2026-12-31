@@ -55,6 +55,8 @@ def apply_overrides(rows: list[Classified], rules: list[dict[str, Any]]) -> list
                 continue
             if rule.get("token") and m.symbol != rule["token"]:
                 continue
+            if rule.get("after") is not None and m.timestamp <= int(rule["after"]):
+                continue  # unix seconds: only rows after it
             if not (hashes or cp or wallet or dest):
                 continue  # a rule must name something specific
             r.classification, r.subtype, r.confidence = cls, str(rule.get("subtype", "")), 1.0
@@ -70,13 +72,15 @@ def apply_overrides(rows: list[Classified], rules: list[dict[str, Any]]) -> list
 
 def gift_rules(gifts: list[Any]) -> list[dict[str, Any]]:
     """Per gift recipient listed in addresses.csv: everything the user's wallets sent there is a gift, and so is
-    an exchange withdrawal the exchange reports as going there (its separate withdrawal-fee row stays a fee)."""
+    an exchange withdrawal the exchange reports as going there (its separate withdrawal-fee row stays a fee).
+    A wallet with a Gifted date was the user's own until then: only what was sent after it is a gift."""
     out: list[dict[str, Any]] = []
     for g in gifts:
         why = f"gift to {g.label} (recipient listed as a Gift in addresses.csv, not the user's wallet)"
+        after = {"after": g.gifted} if getattr(g, "gifted", None) is not None else {}
         out.append({"counterparty": g.address, "direction": "out", "classification": "OTHER", "subtype": "gift_sent",
-                    "reason": why})
+                    "reason": why, **after})
         out.append({"withdrawal_address": g.address, "direction": "out", "classification": "OTHER",
                     "subtype": "gift_sent", "not_subtypes": ["exchange_withdrawal_fee"],
-                    "reason": f"{why}; sent from an exchange"})
+                    "reason": f"{why}; sent from an exchange", **after})
     return out

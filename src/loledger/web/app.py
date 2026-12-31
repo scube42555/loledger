@@ -390,6 +390,21 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         res.sort(key=lambda p: (-p["fmv"], p["name"].lower()))
         return res
 
+    @app.get("/accounts/gifts.pdf")
+    def gift_report() -> Any:
+        """A PDF of the gifts sent to one person (giftreport.build), to share with them."""
+        from .giftreport import build
+
+        name = request.args.get("name", "")
+        person = next((p for p in gift_recipients(acc.read_wallets(root, data.settings)) if p["name"] == name and p["n"]),
+                      None)
+        if person is None:
+            abort(404)
+        onchain = {t.tx: lg.onchain for t in data.transactions() for lg in t.legs if lg.onchain}  # exchange sends
+        body = build(person, request.args.get("basis") == "1", datetime.now(UTC), onchain)
+        fname = re.sub(r"[^\w\-]+", "_", f"gifts_to_{name}").strip("_") + ".pdf"
+        return Response(body, mimetype="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
     @app.post("/accounts/add")
     def account_add() -> Any:
         f = {k: request.form.get(k, "").strip() for k in ("chain", "chain_other", "address", "label")}

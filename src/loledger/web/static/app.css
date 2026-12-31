@@ -230,3 +230,5 @@ tr:hover .note-edit summary, .note-edit[open] summary { opacity: 1; }
 .note-edit form { display: flex; gap: 6px; margin-top: 4px; }
 .note-text { margin-top: 2px; }
 form.inline { display: inline; margin-left: 4px; }
+.gift-export form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 2px 22px; }
+.gift-export label { display: inline-flex; align-items: center; gap: 4px; }

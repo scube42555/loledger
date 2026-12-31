@@ -291,6 +291,16 @@
       </td></tr>
       {% endif %}
     {% endfor %}
+    {% if p.n %}
+      <tr class="gift-export"><td colspan="6">
+        <form method="get" action="{{ url_for('gift_report') }}" class="inline-form">
+          <input type="hidden" name="name" value="{{ p.name }}">
+          <button type="submit" class="btn small">⤓ PDF for {{ p.name }}</button>
+          <label class="small" title="They need your basis and acquisition dates to report a later sale"><input type="checkbox" name="basis" value="1" checked>
+            include your cost basis and acquisition dates</label>
+          <span class="muted small">· each asset and gift with its date and FMV, to share with them</span>
+        </form></td></tr>
+    {% endif %}
     </tbody>
     {% endfor %}
   </table>

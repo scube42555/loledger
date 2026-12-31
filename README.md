@@ -89,6 +89,11 @@ stake1u...,Cardano,
 - `Status` is optional. `inactive` (or `deprecated`, `archived`, `retired`, `dormant`) marks a wallet you no longer
   use: `run`/`fetch` skip it (its stored history is still classified) unless it is named with `--only <address>`
   or `--include-inactive` is given. The Accounts page sets it with the ⏸ / ▶ button.
+- `Gifted` is optional, for a "Gift" row only: a wallet you set up for someone and kept (device and keys) until you
+  handed it over on that date (`YYYY-MM-DD` = the end of that day, UTC, or an ISO date-time). Until then it is your
+  wallet: it is fetched (Solana stake accounts included), sends to it are transfers between your wallets, and what it
+  earns is your income. At the handover everything in it is one gift per asset at that moment's value; its later
+  activity is left out, and sends after are gifts.
 
 ## Usage
 

@@ -1,6 +1,6 @@
 """UTXO chains (Bitcoin, Dogecoin, Kaspa): keyless public APIs, normalized to one tx shape.
 
-  bitcoin  mempool.space (Esplora)  /api/address/:a/txs, /txs/chain/:last_txid
+  bitcoin  mempool.space (Esplora)  /api/address/:a/txs, /txs/chain/:last_txid  (blockstream.info if unreachable)
   doge     BlockCypher              /v1/doge/main/addrs/:a/full?limit=50&before=<height>
   kaspa    api.kaspa.org            /addresses/:a/full-transactions?limit&offset&resolve_previous_outpoints=light
 
@@ -15,12 +15,18 @@ import logging
 from typing import Any
 
 from ...config import ChainConfig
-from ...http import HttpClient
+import httpx
+
+from ...http import HttpClient, TransientError
 from ...store import Store
 
 log = logging.getLogger(__name__)
 
 UTx = dict[str, Any]
+
+# Esplora hosts with the same API, in order: one that can't be reached is dropped for the rest of the run (with a
+# warning naming it). Responses are cached by provider "mempool" whichever host gave them.
+ESPLORA = ("https://mempool.space/api", "https://blockstream.info/api")
 
 
 class UtxoClient:
@@ -29,15 +35,30 @@ class UtxoClient:
         self.store = store
         self.http = http or HttpClient(chain.explorer_rps or 1)
         self.provider = chain.explorer  # mempool | blockcypher | kaspa
+        self.esplora = list(ESPLORA)
+        # while a fallback host remains, give up on a host sooner (an injected client, e.g. in tests, is used as is)
+        self._quick = http or HttpClient(chain.explorer_rps or 1, timeout=15, max_attempts=2)
 
     def get(self, url: str, params: dict[str, Any] | None = None) -> Any:
         return self.http.request_json("GET", url, params=params)
+
+    def esplora_get(self, path: str) -> Any:
+        while True:
+            base = self.esplora[0]
+            if len(self.esplora) == 1:
+                return self.get(base + path)
+            try:
+                return self._quick.request_json("GET", base + path)
+            except (TransientError, httpx.TransportError) as e:
+                self.esplora.pop(0)
+                log.warning("  %s can't be reached (%s): using %s for the rest of this run",
+                            httpx.URL(base).host, e, httpx.URL(self.esplora[0]).host)
 
     # -- tx count / balance (live, uncached) --
     def stats(self, addr: str) -> tuple[int, int]:
         """(tx_count, balance in base units) from the provider, uncached."""
         if self.provider == "mempool":
-            s = self.get(f"https://mempool.space/api/address/{addr}")
+            s = self.esplora_get(f"/address/{addr}")
             cs = s["chain_stats"]
             return int(cs["tx_count"]), int(cs["funded_txo_sum"]) - int(cs["spent_txo_sum"])
         if self.provider == "blockcypher":
@@ -63,7 +84,7 @@ class UtxoClient:
 
     def _mempool(self, addr: str) -> list[UTx]:
         out: list[UTx] = []
-        page = self.get(f"https://mempool.space/api/address/{addr}/txs")
+        page = self.esplora_get(f"/address/{addr}/txs")
         while True:
             confirmed = [t for t in page if t["status"].get("confirmed")]
             out += [{"txid": t["txid"], "ts": int(t["status"]["block_time"]), "height": int(t["status"]["block_height"]),
@@ -74,7 +95,7 @@ class UtxoClient:
                                  for n, o in enumerate(t["vout"])]} for t in confirmed]
             if len(page) < 25 or not confirmed:
                 return out
-            page = self.get(f"https://mempool.space/api/address/{addr}/txs/chain/{confirmed[-1]['txid']}")
+            page = self.esplora_get(f"/address/{addr}/txs/chain/{confirmed[-1]['txid']}")
 
     def _blockcypher(self, addr: str) -> list[UTx]:
         out: list[UTx] = []

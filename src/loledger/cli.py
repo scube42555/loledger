@@ -1297,6 +1297,15 @@ def cmd_run(args: argparse.Namespace, settings: Settings, store: Store) -> int:
         for line in hnotes:
             print(f"  {line}")
     mark_account_rent(rows)
+    from .handover import apply_handover
+
+    for w in own:  # Gift wallets the user held until a Gifted date: theirs from then on
+        if w.gifted is None:
+            continue
+        accts = {w.address} | ({a for a in store.get_raw("txclass", "solana_stake_accounts", {"wallet": w.address}) or []}
+                               if w.chain.kind == "solana" else set())
+        rows[:], note = apply_handover(rows, w.chain.name, w.address, accts, w.gifted, w.label)
+        print(f"  {note}")
     stats: dict[str, int] = {}
     if not args.no_prices:
         from .enrich import apply_prices

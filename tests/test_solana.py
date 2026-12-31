@@ -183,3 +183,15 @@ def test_a_failed_wallet_fetch_keeps_its_stored_stake_accounts(monkeypatch: Any)
     cli._fetch_solana(chain, [WalletSpec("PARENT", chain, "Main")], store, set())
     assert store.get_raw("txclass", "solana_stake_accounts", {"wallet": "PARENT"}) == ["OPEN1"]
     assert fetched == ["OPEN1"]  # its stake accounts are still synced
+
+
+def test_missing_slot_in_long_term_storage_is_retried() -> None:
+    import pytest
+
+    from loledger.adapters.solana.fetch import _check
+    from loledger.http import TransientError
+
+    with pytest.raises(TransientError):
+        _check({"error": {"code": -32009, "message": "Slot 456192000 was skipped, or missing in long-term storage"}})
+    with pytest.raises(RuntimeError):
+        _check({"error": {"code": -32602, "message": "Invalid param"}})

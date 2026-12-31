@@ -16,7 +16,9 @@ log = logging.getLogger(__name__)
 def _check(body: Any) -> None:
     if isinstance(body, dict) and "error" in body:
         err = body["error"]
-        if isinstance(err, dict) and err.get("code") in (429, -32005, -32429) or "limit" in str(err).lower():
+        # -32009 "slot was skipped, or missing in long-term storage": the public node's archive briefly lacked a
+        # block it has (seen for an epoch's reward slot, answered fine minutes later)
+        if isinstance(err, dict) and err.get("code") in (429, -32005, -32429, -32009) or "limit" in str(err).lower():
             raise TransientError(str(err))
         raise RuntimeError(f"Solana RPC error: {err}")
 

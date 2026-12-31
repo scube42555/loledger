@@ -132,6 +132,10 @@ fetch ──► normalize ──► rules ──► decode ──► prices ─�
    exchange withdrawal whose reported destination (`tx.meta["address"]`) is the recipient; its fee row stays a fee).
    A Cardano Byron address (Ae2…/DdzFF…, checksum-validated by `config.is_byron_address`) may be listed only as a gift
    recipient: it has no stake key to fetch by.
+   A Gift row with a `Gifted` date (`WalletSpec.gifted`) is a wallet the user held until handing it over: own until then
+   (`split_gifts` returns it in both lists; gift rules carry `after:` = that time), and `handover.apply_handover` (in
+   `cmd_run`, before prices) drops its and its Solana stake accounts' later rows and adds one gift_sent row per
+   account and asset still held (tx `handover:<address>`).
 7. **Match** (`match.py`): heuristic pairing of what's still unlinked, always confidence < 1.0, greedy and
    one-to-one. Tuned under `matching:` in `settings.yaml`.
 8. **Outputs** (`report.py`, `positions.py`): `classified.csv`, `classified_positions.csv` and

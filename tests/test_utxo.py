@@ -52,3 +52,27 @@ def test_doge_and_kaspa_lookalikes_are_poisoning() -> None:
     w1, look = "DFvt8" + "w" * 29, "DFvt8" + "g" * 28 + "K"
     assert _lookalike(look, {w1}) is None
     assert _lookalike(look, {w1}, prefix_only=True)
+
+
+def test_bitcoin_falls_back_to_blockstream_when_mempool_is_unreachable(tmp_path: Any) -> None:
+    import httpx
+
+    from loledger.adapters.utxo.fetch import UtxoClient
+    from loledger.http import HttpClient
+    from loledger.store import Store
+
+    hosts: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        hosts.append(req.url.host)
+        if req.url.host == "mempool.space":
+            raise httpx.ConnectError("unreachable")
+        if req.url.path.endswith("/txs"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"chain_stats": {"tx_count": 0, "funded_txo_sum": 5, "spent_txo_sum": 0}})
+
+    http = HttpClient(1000, max_attempts=1, client=httpx.Client(transport=httpx.MockTransport(handler)),
+                      sleep=lambda s: None)
+    c = UtxoClient(load_settings().chains["Bitcoin"], Store(tmp_path / "s.sqlite"), http)
+    assert c.stats("bc1qx") == (0, 5) and c.history("bc1qx") == []
+    assert hosts.count("mempool.space") == 1 and c.esplora == ["https://blockstream.info/api"]

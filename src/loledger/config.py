@@ -11,6 +11,7 @@ import time
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -170,6 +171,9 @@ class WalletSpec:
     label: str
     gift: bool = False  # label says "Gift": a recipient of the user's gifts, not one of the user's wallets
     inactive: bool = False  # Status column says inactive: skipped by full syncs, its stored history still used
+    # Gifted column (a Gift wallet only): the user held it (keys and all) until this moment (unix seconds), so it is
+    # one of the user's wallets until then; everything in it is given away at that moment, and sends after are gifts
+    gifted: int | None = None
 
 
 GIFT_LABEL = re.compile(r"\bgift\b", re.IGNORECASE)
@@ -235,12 +239,30 @@ def mark_synced(keys: list[str], root: Path = Path("."), at: int | None = None) 
 
 def split_gifts(ws: list[WalletSpec]) -> tuple[list[WalletSpec], list[WalletSpec]]:
     """(own wallets, gift recipients). Gift recipients are never fetched or counted as the user's funds;
-    sends to them are classified as gifts."""
-    return [w for w in ws if not w.gift], [w for w in ws if w.gift]
+    sends to them are classified as gifts. A Gift wallet with a Gifted date is in both: the user's own until then
+    (fetched and classified), a recipient after."""
+    return [w for w in ws if not w.gift or w.gifted is not None], [w for w in ws if w.gift]
+
+
+def parse_gifted(v: str) -> int | None:
+    """addresses.csv Gifted: a date (the wallet was handed over at the end of that day, UTC) or an ISO date-time
+    (UTC unless it gives an offset). Blank = None."""
+    v = v.strip()
+    if not v:
+        return None
+    try:
+        if len(v) == 10:
+            d = datetime.strptime(v, "%Y-%m-%d").replace(tzinfo=UTC)
+            return int(d.timestamp()) + 86399
+        d = datetime.fromisoformat(v)
+        return int((d if d.tzinfo else d.replace(tzinfo=UTC)).timestamp())
+    except ValueError:
+        raise ConfigError(f"Gifted {v!r} is not a date (YYYY-MM-DD) or ISO date-time") from None
 
 
 def load_wallets(path: Path, settings: Settings, chain_override: str | None = None) -> list[WalletSpec]:
-    """Read addresses.csv. Columns (case-insensitive): address (required), chain, label, status ("inactive")."""
+    """Read addresses.csv. Columns (case-insensitive): address (required), chain, label, status ("inactive"),
+    gifted (a Gift wallet the user held until that date: see WalletSpec.gifted)."""
     with path.open(newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames is None:
@@ -280,8 +302,14 @@ def load_wallets(path: Path, settings: Settings, chain_override: str | None = No
                 continue
             seen.add((chain.name, addr))
             status = (row.get(cols["status"], "") if "status" in cols else "") or ""
-            wallets.append(WalletSpec(address=addr, chain=chain, label=label, gift=bool(GIFT_LABEL.search(label)),
-                                      inactive=is_inactive(status)))
+            gift = bool(GIFT_LABEL.search(label))
+            gifted = parse_gifted((row.get(cols["gifted"], "") if "gifted" in cols else "") or "")
+            if gifted is not None and not gift:
+                raise ConfigError(f"{addr}: a Gifted date needs a Gift label (the wallet's recipient)")
+            if gifted is not None and chain.kind == "cardano" and is_byron_address(addr):
+                raise ConfigError(f"{addr}: a Byron address can't be fetched, so it can't have a Gifted date")
+            wallets.append(WalletSpec(address=addr, chain=chain, label=label, gift=gift, inactive=is_inactive(status),
+                                      gifted=gifted))
     for name, n in unsupported.items():
         log.warning("skipping %d row(s) for chain %r: no adapter (supported: %s)", n, name, ", ".join(settings.chains))
     return wallets
