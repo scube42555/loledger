@@ -2,6 +2,14 @@
 {% block title %}Spending{% endblock %}
 {% block body %}
 {% macro link() %}{{ url_for('spending') }}?{{ qs(**kwargs) }}{% endmacro %}
+{% macro repeat_form(key, current, line='', anchor='forecast', auto='detect from the lines') %}
+<form method="post" action="{{ url_for('spending_recurring') }}" class="inline">
+  <input type="hidden" name="key" value="{{ key }}"><input type="hidden" name="line" value="{{ line }}">
+  <input type="hidden" name="anchor" value="{{ anchor }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+  <select class="input small" name="every" onchange="this.form.submit()" title="How this merchant's charges repeat">
+    <option value="" {{ 'selected' if not current }}>{{ auto }}</option>
+    {% for k in ['month', 'quarter', 'year', 'none'] %}<option value="{{ k }}" {{ 'selected' if current == k }}>{{ every_label[k] }}</option>{% endfor %}
+  </select></form>{% endmacro %}
 <div class="head-row">
   <h1>Spending</h1>
   <div class="zoom">
@@ -16,6 +24,13 @@
 {% else %}
 {% if rules_error %}<div class="notice">Your categories weren't applied: {{ rules_error }}. Tip: put a /regex/ in single quotes.</div>{% endif %}
 {% for s in problems %}<div class="notice">{{ s.path.name }} ({{ s.account }}) doesn't add up: {{ s.problem }}. Its lines are included; check them.</div>{% endfor %}
+{% if fc.alerts %}
+<div class="notice">⚠ <b>Heads-up: renewals coming up.</b> <a href="#forecast">Forecast</a>
+  <ul class="tight-list">{% for m in fc.alerts %}
+    <li><b>{{ month_name(m.month) }}</b>: {{ m.renewals|money(cents=False) }} in renewals
+      ({% for x in m.due if x.rec.every != 'month' %}{{ x.rec.name }} {{ x.rec.amount|money(cents=False) }} on {{ x.when.strftime('%b %-d') }}{{ ', ' if not loop.last }}{% endfor %}),
+      about {{ m.total|money(cents=False) }} expected in all</li>{% endfor %}</ul></div>
+{% endif %}
 
 <section class="card">
   <div class="kpis">
@@ -32,6 +47,70 @@
   <div class="muted small">Spending by month, stacked by category (the seven largest overall, the rest as Other); hover a bar for
     its amounts, click a segment for its lines (Other lists everything outside the top 7), or the bar for the whole month. Card payments and transfers between your accounts aren't spending: the purchases are counted on the card.
     Money to brokerages and exchanges is investing, not spending.</div>
+</section>
+
+<section class="card" id="forecast">
+  <h3>Coming months</h3>
+  {% if request.args.get('fc_error') %}<div class="notice">{{ request.args.get('fc_error') }}</div>{% endif %}
+  <div class="kpis">
+    <div title="Average of the {{ fc.months|length }} months forecast"><div class="kpi">{{ fc.average|money(cents=False) }}</div>
+      <div class="muted small">Expected per month</div></div>
+    <div title="Every recurring charge still active, per year"><div class="kpi">{{ fc.per_year|money(cents=False) }}</div>
+      <div class="muted small">Recurring charges per year</div></div>
+    <div title="Average monthly spending outside the recurring charges over the last {{ fc.typical_months }} complete months"><div class="kpi">{{ fc.typical|money(cents=False) }}</div>
+      <div class="muted small">Typical other spending per month</div></div>
+  </div>
+  <div class="chart"><canvas id="fc-bars" aria-label="Expected spending in the coming months"></canvas></div>
+  <div class="muted small">Each month: your typical spending outside recurring charges (average of the last {{ fc.typical_months }} complete
+    month{{ 's' if fc.typical_months != 1 }}), plus the monthly bills and subscriptions, plus any yearly or quarterly renewal falling due
+    (hover a bar for which). A month whose renewals come to $100 or more gets a heads-up at the top of the page.</div>
+
+  <div class="grid-2 tight" style="margin-top:14px">
+    <div>
+      <h4>Due in the next 30 days</h4>
+      {% if fc.soon %}
+      <table class="t compact"><tbody>
+        {% for x in fc.soon %}<tr><td>{{ x.when.strftime('%b %-d') }}</td><td title="{{ x.rec.description }}">{{ x.rec.name }}</td><td class="muted small">{{ x.rec.label }}</td>
+          <td class="r">{{ x.rec.amount|money(cents=False) }}</td></tr>{% endfor %}
+      </tbody></table>
+      {% else %}<p class="muted small">Nothing recurring.</p>{% endif %}
+      {% if fc.candidates %}
+      <h4>Seen once: will these renew?</h4>
+      <p class="muted small">Subscription charges seen only once in the last 13 months. Say how each renews so the forecast counts it
+        (a yearly one comes back a year after the charge).</p>
+      <table class="t compact"><tbody>
+        {% for it in fc.candidates %}<tr><td>{{ it.txn.date.isoformat() }}</td><td>{{ it.label or it.txn.description }}</td>
+          <td class="r">{{ (-it.txn.amount)|money }}</td>
+          <td>{% for k, lab in [('month', 'Monthly'), ('year', 'Yearly'), ('none', 'No')] %}
+            <form method="post" action="{{ url_for('spending_recurring') }}" class="inline">
+              <input type="hidden" name="key" value="{{ mkey(it) }}"><input type="hidden" name="every" value="{{ k }}">
+              <input type="hidden" name="line" value="{{ line_text(it) }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+              <button class="btn small {{ 'ghost' if k == 'none' }}">{{ lab }}</button></form>{% endfor %}</td></tr>{% endfor %}
+      </tbody></table>
+      {% endif %}
+    </div>
+    <div>
+      <h4>Recurring charges</h4>
+      <table class="t compact">
+        <thead><tr><th>Merchant</th><th class="r">Each</th><th class="r">Per year</th><th>Next</th><th>Repeats</th></tr></thead>
+        <tbody>
+        {% for r in fc.recurring if not r.ended %}
+          <tr><td><a href="{{ link(q=r.items[0].txn.description.split()[0], kind='spending', category=None, month=None, period='all') }}#list" title="{{ r.description }} · {{ r.category }} · {{ r.charges }} charge{{ 's' if r.charges != 1 }}, last {{ r.last.isoformat() }} · {{ r.account }}">{{ r.name }}</a></td>
+            <td class="r">{{ r.amount|money(cents=False) }}</td><td class="r muted">{{ r.per_year|money(cents=False) }}</td>
+            <td class="small">{{ r.next.strftime('%b %-d, %Y') }}</td>
+            <td>{{ repeat_form(r.key, marks.get(r.key, ''), auto='detected: ' ~ r.label) }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% set ended = fc.recurring|selectattr('ended')|list %}
+      {% if ended %}<details class="muted small"><summary>{{ ended|length }} that stopped</summary>
+        <table class="t compact"><tbody>{% for r in ended %}<tr><td>{{ r.name }}</td><td>{{ r.label }}</td><td class="r">{{ r.amount|money(cents=False) }}</td>
+          <td>last {{ r.last.isoformat() }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+      <div class="muted small">Detected from the gaps between a merchant's charges (monthly needs three, or two of the same amount;
+        yearly two, a year apart). One that misses its date by a few weeks has stopped. Change how one repeats, or pick
+        “not recurring”, with its menu; saved in <code>spending_recurring.yaml</code>. Any line in the list below can be set too (✎).</div>
+    </div>
+  </div>
 </section>
 
 <div class="grid-2 tight">
@@ -111,13 +190,16 @@
     {% for it in items %}
       {% set note = notes.get(it.txn.key, '') %}
       <tr id="n-{{ it.txn.key }}"><td>{{ it.txn.date.isoformat() }}</td><td class="small">{{ it.txn.account }}</td>
-        <td>{{ it.txn.description }}{% if it.label %} <span class="chip small">{{ it.label }}</span>{% endif %}
+        {% set rk = mkey(it) if it.kind == 'spending' else '' %}
+        <td>{{ it.txn.description }}{% if it.label %} <span class="chip small">{{ it.label }}</span>{% endif %}{% if rk in repeating %} <span class="chip small" title="Recurring: next {{ repeating[rk].next.isoformat() }}">🔁 {{ repeating[rk].label }}</span>{% endif %}
           {% if note %}<div class="muted small note-text">💬 {{ note }}</div>{% endif %}
           <details class="note-edit"><summary class="muted small" title="{{ 'Edit' if note else 'Add a' }} comment">{{ '✎ edit' if note else '✎ comment' }}</summary>
             <form method="post" action="{{ url_for('spending_note') }}">
               <input type="hidden" name="key" value="{{ it.txn.key }}"><input type="hidden" name="line" value="{{ line_text(it) }}"><input type="hidden" name="back" value="{{ request.full_path }}">
               <input class="input small" name="note" value="{{ note }}" maxlength="500" size="36" placeholder="Comment (empty removes it)">
-              <button class="btn small primary">Save</button></form></details></td>
+              <button class="btn small primary">Save</button></form>
+            {% if rk %}<div class="muted small">Repeats: {{ repeat_form(rk, marks.get(rk, ''), line_text(it), 'n-' ~ it.txn.key,
+              'detected: ' ~ repeating[rk].label if rk in repeating else 'detect (not recurring now)') }}</div>{% endif %}</details></td>
         <td title="{{ it.rule }}">{{ it.category }}</td>
         <td class="r {{ 'pos' if it.txn.amount > 0 else '' }}">{{ it.txn.amount|money(signed=True) }}
           {% if it.txn.ref.startswith('cash:') %}<form method="post" action="{{ url_for('spending_cash_delete') }}" class="inline"
@@ -171,6 +253,20 @@
         tooltip: {itemSort: (a, b) => b.parsed.y - a.parsed.y, filter: c => c.parsed.y !== 0,
           callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
                       footer: cs => 'Total: ' + fmt(cs.reduce((t, c) => t + c.parsed.y, 0))}}},
+      scales: {x: {stacked: true, ticks: {color: css('--muted')}, grid: {display: false}},
+               y: {stacked: true, ticks: {color: css('--muted'), callback: v => '$' + Number(v).toLocaleString()}, grid: {color: css('--grid')}}}}});
+})();
+(() => {
+  const months = {{ fc.months|map(attribute='month')|list|tojson }}, series = {{ fc_series|tojson }}, due = {{ fc_due|tojson }};
+  const fmt = v => '$' + Math.round(v).toLocaleString();
+  new Chart(document.getElementById('fc-bars'), {
+    type: 'bar',
+    data: {labels: months, datasets: series.map(s => ({label: s.label, data: s.data, backgroundColor: css('--s' + s.slot),
+      borderColor: css('--card'), borderWidth: {top: 2, bottom: 0, left: 0, right: 0}, borderSkipped: false, maxBarThickness: 36}))},
+    options: {responsive: true, maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+      plugins: {legend: {position: 'bottom', labels: {color: css('--muted'), boxWidth: 10, boxHeight: 10}},
+        tooltip: {filter: c => c.parsed.y !== 0, callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y)}`,
+          footer: cs => ['Total: ' + fmt(cs.reduce((t, c) => t + c.parsed.y, 0)), ...due[cs[0].dataIndex]]}}},
       scales: {x: {stacked: true, ticks: {color: css('--muted')}, grid: {display: false}},
                y: {stacked: true, ticks: {color: css('--muted'), callback: v => '$' + Number(v).toLocaleString()}, grid: {color: css('--grid')}}}}});
 })();

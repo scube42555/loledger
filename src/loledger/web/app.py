@@ -685,6 +685,18 @@ def create_app(root: Path, pre: str = "hifo", post: str = "hifo") -> Flask:
         spend.delete_cash(root, request.form.get("id", ""))
         return redirect(_spending_back())
 
+    @app.post("/spending/recurring")
+    def spending_recurring() -> Any:
+        """Say how a merchant's charges repeat (or that they don't), then back to the same view."""
+        f = request.form
+        try:
+            spend.set_repeat(root, f.get("key", ""), f.get("every", ""), f.get("line", ""))
+        except ValueError as e:
+            back = _spending_back("forecast").split("#")[0]
+            sep = "&" if "?" in back else "?"
+            return redirect(f"{back}{sep}{urlencode({'fc_error': str(e)})}#forecast")
+        return redirect(_spending_back(quote(f.get("anchor", "") or "forecast", safe="-")))
+
     @app.post("/spending/note")
     def spending_note() -> Any:
         """Save the comment on one bank / card line, then back to the same view (and row)."""

@@ -67,6 +67,7 @@ Your own data stays out of git (see `.gitignore`). Start from the samples:
 | `spending.yaml` | `spending.example.yaml` | your categories for bank and card lines on the Spending page |
 | `spending_notes.yaml` | (written by the Spending page) | your comments on bank and card lines |
 | `spending_cash.yaml` | (written by the Spending page) | cash you spent or received |
+| `spending_recurring.yaml` | (written by the Spending page) | how your charges repeat (monthly, quarterly, yearly, not recurring) |
 | `.env` | `.env.example` | API keys |
 
 Exchange exports (`exports/`), the database (`data/`), imported 1099-DAs and all generated reports are git-ignored too.
@@ -221,6 +222,12 @@ The web app has five pages:
   (kept in `spending_notes.yaml`, searchable).
   Cash you spend (a tip, a meal) or receive (a gift) is added on the same page and kept in `spending_cash.yaml`: an
   expense moves its amount out of Cash (your ATM withdrawals) into its category, so nothing counts twice.
+  "Coming months" forecasts the next 12 months: your typical spending outside recurring charges (average of the last
+  12 complete months) plus the subscriptions and bills that repeat, found from the gaps between a merchant's charges
+  (monthly, quarterly or yearly; one that misses its date has stopped). A month whose yearly or quarterly renewals
+  come to $100 or more gets a heads-up at the top of the page. A subscription charged only once so far is listed
+  under "Seen once" to mark Monthly / Yearly / No; any merchant's repeat can be changed (its menu, or ✎ on a line),
+  kept in `spending_recurring.yaml`.
   Statements are read once and kept in `data/bank_statements.json`.
 - **Tax reports:** opens the last year you viewed, or the most recent one. ←/→ (buttons or arrow keys)
   switch years. Each year shows its summary, the Form 8949 summary totals, the downloads (IRS PDFs,

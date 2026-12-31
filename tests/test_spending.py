@@ -251,3 +251,19 @@ def test_other_filter_lists_categories_outside_the_top_seven(banks: Path) -> Non
     ctx = spend.build(banks, {"period": "all", "category": spend.OTHER}, today=date(2026, 12, 27))
     top = {s["label"] for s in ctx["series"]} - {"Other"}
     assert ctx["items"] and all(it.kind == "spending" and it.category not in top for it in ctx["items"])
+
+
+def test_page_builds_a_forecast_and_saves_repeat_marks(banks: Path) -> None:
+    from loledger import spendforecast as sf
+    from loledger.web import spend
+    (banks / "exports").mkdir()
+    (banks / "banks").rename(banks / "exports" / "banks")
+    ctx = spend.build(banks, {"period": "all", "kind": "spending"}, today=date(2026, 12, 27))
+    assert len(ctx["fc"].months) == sf.HORIZON and len(ctx["fc_series"][0]["data"]) == sf.HORIZON
+    it = ctx["items"][0]
+    key = ctx["mkey"](it)
+    spend.set_repeat(banks, key, "year", spend.line_text(it))
+    ctx = spend.build(banks, {"period": "all", "kind": "spending"}, today=date(2026, 12, 27))
+    assert ctx["marks"] == {key: "year"} and ctx["repeating"][key].source == "you"
+    (banks / sf.RECURRING_FILE).write_text("a: [unclosed\n")  # a broken file is a notice, not an error page
+    assert "spending_recurring.yaml" in spend.build(banks, {}, today=date(2026, 12, 27))["rules_error"]

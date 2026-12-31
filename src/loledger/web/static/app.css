@@ -3,7 +3,7 @@
   --accent: #2563eb; --accent-text: #ffffff; --pos: #15803d; --neg: #c2410c;
   --c1: #2563eb; --c2: #d97706; --warn-bg: #fff7ed; --warn-line: #fdba74; --chip: #eef2ff;
   --logo-a: #2563eb; --logo-b: #7c3aed;
-  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #8a93a3;
+  --s1: #f47230; --s2: #00b894; --s3: #257de0; --s4: #f2a600; --s5: #ee7fac; --s6: #6a4ce2; --s7: #008a17; --s8: #8a93a3;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -11,7 +11,7 @@
     --accent: #5b8def; --accent-text: #0b0e13; --pos: #4ade80; --neg: #fb923c;
     --c1: #5b8def; --c2: #f0b45a; --warn-bg: #2a1d10; --warn-line: #9a5a1a; --chip: #1f2740;
     --logo-a: #4f7ff0; --logo-b: #8b5cf6;
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #7d8596;
+    --s1: #e76624; --s2: #00a888; --s3: #338ced; --s4: #d28e05; --s5: #e24d8b; --s6: #9887ef; --s7: #0aac23; --s8: #7d8596;
   }
 }
 :root[data-theme="dark"] {
@@ -19,7 +19,7 @@
     --accent: #5b8def; --accent-text: #0b0e13; --pos: #4ade80; --neg: #fb923c;
     --c1: #5b8def; --c2: #f0b45a; --warn-bg: #2a1d10; --warn-line: #9a5a1a; --chip: #1f2740;
     --logo-a: #4f7ff0; --logo-b: #8b5cf6;
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #7d8596;
+    --s1: #e76624; --s2: #00a888; --s3: #338ced; --s4: #d28e05; --s5: #e24d8b; --s6: #9887ef; --s7: #0aac23; --s8: #7d8596;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -79,6 +79,7 @@ tr.inactive > td:not(:last-child) { opacity: .55; }
 .input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 7px; padding: 6px 10px; font: inherit; }
 .inline { display: inline; } .stack { display: grid; gap: 10px; } .stack label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .notice { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
+.notice .tight-list { margin: 4px 0 0; padding-left: 20px; } .notice .tight-list li { margin: 2px 0; }
 .notice.row { display: flex; align-items: center; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
 h3.sub { margin-top: 18px; }
 .check { padding-left: 18px; margin: 0; } .check li { margin-bottom: 8px; }

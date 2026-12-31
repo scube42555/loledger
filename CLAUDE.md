@@ -284,7 +284,15 @@ After classification:
     Cash logged on the page goes in `spending_cash.yaml` (`CashEntry`, `spend.add_cash`): a cash expense is spending in its
     category plus an `offset` Item taking the same amount off Cash (ATM withdrawals, already spending), so totals don't
     change; cash received (`received: true`) is income plus an offset adding to Cash. Offsets count but aren't listed. Chart colours
-    follow the category's all-time rank (`--s1`..`--s8` in app.css; slot 8 = Other).
+    follow the category's all-time rank (`--s1`..`--s8` in app.css, ordered so stacked neighbours stay apart under colour-blindness: check with the dataviz validator before changing; slot 8 = Other).
+    "Coming months" (`spendforecast.py`, `#forecast`): spending lines grouped by `merchant_key` (rule label, else the
+    description's first two words minus digit-bearing codes and processors like PAYPAL); `detect_every` reads the
+    cadence from the gaps (monthly 3+ charges or 2 equal, quarterly 3+, yearly 2+). A group is ended once its account
+    has lines past the due date + `GRACE` (so undownloaded statements don't end it). The forecast = `typical_spending`
+    (last 12 complete months minus every recurring group, ended ones too) + charges due per month for `HORIZON` months
+    from next month; months with ≥ `ALERT_MIN` of yearly/quarterly renewals are the page-top heads-up. The user's
+    repeat marks (month/quarter/year/none, by merchant key) are in the gitignored `spending_recurring.yaml`
+    (`save_mark`, POST `/spending/recurring`); "Seen once" = single Subscriptions charges in 13 months with no mark.
 - **Other tax documents** (`taxdocs.py`, routes `/tax/<year>/docs…`, `taxdoc.html`): Forms 1099-DIV / 1099-INT added
     on the year's tax page. A PDF (often a consolidated 1099) is read as text and each box picked up by its printed name
     within its form's section (other 1099 sections, detail pages and instructions skipped; the amount may run into the

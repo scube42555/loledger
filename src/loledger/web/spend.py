@@ -13,6 +13,7 @@ import yaml
 
 from .. import banking
 from .. import spending as sp
+from .. import spendforecast as sf
 
 NOTES_FILE = Path("spending_notes.yaml")
 OLD_NOTES_FILE = Path("data/spending_notes.json")
@@ -119,6 +120,12 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
     except ValueError as e:
         cash, rules_error = [], (rules_error + "; " if rules_error else "") + str(e)
     items += sp.cash_items(cash)
+    try:
+        marks = sf.load_marks(root / sf.RECURRING_FILE)
+    except ValueError as e:
+        marks, rules_error = {}, (rules_error + "; " if rules_error else "") + str(e)
+    fc = sf.forecast(items, marks, today)
+    repeating = {r.key: r for r in fc.recurring if not r.ended}
     notes = load_notes(root)
     f = Filters.parse(args)
     every = sp.all_months(items)
@@ -172,10 +179,22 @@ def build(root: Path, args: Any, today: date | None = None) -> dict[str, Any]:
         "other_names": other,
         "spend_categories": sorted({it.category for it in items if it.kind == "spending" and it.category != sp.CASH}),
         "today": today.isoformat(), "n_cash": len(cash),
+        "fc": fc, "repeating": repeating, "marks": marks, "mkey": sf.merchant_key,
+        "month_name": lambda m: date(int(m[:4]), int(m[5:7]), 1).strftime("%B %Y"), "every_label": sf.EVERY_LABEL,
+        "fc_series": [{"label": "Typical other spending", "slot": 8, "data": [float(m.typical) for m in fc.months]},
+                      {"label": "Monthly bills & subscriptions", "slot": 3, "data": [float(m.monthly) for m in fc.months]},
+                      {"label": "Yearly & quarterly renewals", "slot": 1, "data": [float(m.renewals) for m in fc.months]}],
+        "fc_due": [[f"{x.rec.name[:40]} {x.when:%b %-d}: ${x.rec.amount:,.0f}" for x in m.due if x.rec.every != "month"]
+                   for m in fc.months],
         "coverage": sp.coverage(books), "problems": books.problems,
         "uncategorized": sum(1 for it in items if it.category == sp.UNCATEGORIZED and it.month in keep),
         "has_rules": (root / sp.RULES_FILE).exists(), "rules_error": rules_error, "empty": not books.txns,
     }
+
+
+def set_repeat(root: Path, key: str, every: str, line: str = "") -> None:
+    """How a merchant's charges repeat (month | quarter | year | none), or "" to detect it again."""
+    sf.save_mark(key, every, line, root / sf.RECURRING_FILE)
 
 
 def add_cash(root: Path, when: str, amount: str, category: str, note: str, received: bool = False) -> None:

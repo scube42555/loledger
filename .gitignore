@@ -32,5 +32,6 @@ sync.yaml
 spending.yaml
 spending_notes.yaml
 spending_cash.yaml
+spending_recurring.yaml
 
 node_modules/
